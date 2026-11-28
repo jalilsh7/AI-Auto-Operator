@@ -183,6 +183,71 @@ class OperatorWorker(threading.Thread):
             composer.press("Enter")
         self.log("پیام ارسال شد.")
 
+    def _is_context_full(self, page):
+        text = self._body_text(page)
+        return "context window full" in text and ("automatic summary" in text or "new chat" in text)
+
+    def _handle_context_full(self, page):
+        old_url = page.url
+        _, old_text = self._assistant_messages(page)
+        if "context window full" not in self._body_text(page):
+            return False, "پیام پر شدن Context تأیید نشد."
+        try:
+            btn = page.get_by_role("button", name=re.compile(r"^New chat$", re.I))
+            target = None
+            for i in range(btn.count()):
+                candidate = btn.nth(i)
+                if candidate.is_visible() and candidate.is_enabled():
+                    target = candidate
+                    break
+            if target is None:
+                return False, "دکمه New chat پیدا نشد."
+            self.log("Context window full شناسایی شد؛ New chat کلیک می‌شود.")
+            target.click(timeout=10000)
+        except Exception as exc:
+            return False, f"کلیک New chat ناموفق بود: {exc}"
+
+        deadline = time.time() + 180
+        changed = False
+        while time.time() < deadline and not self._stop_event.is_set():
+            try:
+                page.wait_for_load_state("domcontentloaded", timeout=1500)
+            except Exception:
+                pass
+            try:
+                if page.url != old_url or ("context window full" not in self._body_text(page) and self._find_composer(page) is not None):
+                    changed = True
+                    break
+            except Exception:
+                pass
+            time.sleep(2)
+        if self._stop_event.is_set():
+            return False, "توقف دستی هنگام انتقال."
+        if not changed:
+            return False, "صفحه جدید تأیید نشد؛ توقف ایمن."
+
+        self.log("صفحه جدید باز شد؛ منتظر خلاصه خودکار می‌مانم.")
+        deadline = time.time() + 180
+        last_summary = ""
+        stable_since = None
+        while time.time() < deadline and not self._stop_event.is_set():
+            kind, msg = self._detect_blocker(page)
+            if kind:
+                return False, msg
+            _, summary = self._assistant_messages(page)
+            summary = summary.strip()
+            if summary and summary != old_text:
+                if summary != last_summary:
+                    last_summary = summary
+                    stable_since = time.time()
+                elif stable_since and time.time() - stable_since >= 8 and not self._is_generating(page):
+                    if self._find_composer(page) is not None:
+                        self._save_state(context_transfer="verified", conversation_url=page.url, last_answer=summary[-12000:])
+                        self.log("خلاصه انتقال‌یافته تأیید شد؛ آماده ادامه.")
+                        return True, "خلاصه انتقال‌یافته تأیید شد."
+            time.sleep(2)
+        return False, "خلاصه در گفت‌وگوی جدید تأیید نشد؛ توقف ایمن."
+
     def _wait_until_idle(self, page, previous_count, timeout=900):
         self.log("در حال تشخیص وضعیت پاسخ...")
         deadline = time.time() + timeout
@@ -190,6 +255,8 @@ class OperatorWorker(threading.Thread):
         last_text = None
         stable_since = None
         while time.time() < deadline and not self._stop_event.is_set():
+            if self._is_context_full(page):
+                return {"status": "context_full", "message": "Context window full", "text": ""}
             kind, message = self._detect_blocker(page)
             if kind:
                 return {"status": kind, "message": message, "text": ""}
@@ -291,6 +358,15 @@ class OperatorWorker(threading.Thread):
                               "message": "ادامه وضعیت ذخیره‌شده"}
 
                 while not self._stop_event.is_set():
+                    if result["status"] == "context_full":
+                        ok, detail = self._handle_context_full(page)
+                        if not ok:
+                            self.log(detail)
+                            self._save_state(status="paused", context_transfer="failed", turn=turn, conversation_url=page.url)
+                            break
+                        _, summary_text = self._assistant_messages(page)
+                        result = {"status": "completed", "text": summary_text, "message": detail}
+                        continue
                     if result["status"] == "network":
                         if self._retry_network(page):
                             count, _ = self._assistant_messages(page)
