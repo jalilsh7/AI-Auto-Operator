@@ -232,18 +232,40 @@ class OperatorWorker(threading.Thread):
             try:
                 loc = page.locator(selector)
                 for i in range(loc.count() - 1, -1, -1):
-                    b = loc.nth(i)
-                    if b.is_visible() and b.is_enabled():
-                        b.click(timeout=3000)
+                    button = loc.nth(i)
+                    if button.is_visible() and button.is_enabled():
+                        button.click(timeout=5000)
                         sent = True
                         break
             except Exception:
-                pass
+                continue
             if sent:
                 break
         if not sent:
             composer.press("Enter")
-        self.log("پیام ارسال شد.")
+        # Do not advance the turn counter unless the UI gives evidence that
+        # the composer was submitted or generation actually started.
+        deadline = time.time() + 15
+        while time.time() < deadline and not self._stop_event.is_set():
+            try:
+                if self._is_generating(page):
+                    self.log("ارسال پیام تأیید شد؛ تولید پاسخ آغاز شده است.")
+                    return True
+                current = self._find_composer(page)
+                if current is None:
+                    time.sleep(0.5)
+                    continue
+                try:
+                    value = current.input_value(timeout=700)
+                except Exception:
+                    value = current.inner_text(timeout=700)
+                if not (value or "").strip():
+                    self.log("ارسال پیام تأیید شد؛ کادر پیام خالی شده است.")
+                    return True
+            except Exception:
+                pass
+            time.sleep(0.5)
+        raise RuntimeError("ارسال پیام تأیید نشد؛ کادر پیام احتمالاً پاک نشده است. برای جلوگیری از ثبت مرحله اشتباه، اجرا متوقف شد.")
 
     def _is_context_full(self, page):
         text = self._body_text(page)
@@ -529,7 +551,7 @@ class OperatorWorker(threading.Thread):
                     for remaining in range(self.interval_seconds, 0, -1):
                         if self._stop_event.is_set():
                             break
-                        if remaining % 30 == 0:
+                        if remaining % 30 == 0 or remaining <= 10:
                             self.log(f"تا درخواست ادامه: {remaining} ثانیه")
                         time.sleep(1)
                     if self._stop_event.is_set():
