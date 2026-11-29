@@ -53,10 +53,11 @@ class ChatGPTClient:
 
     def has_human_challenge(self, page):
         try:
-            return bool(page.locator(
+            nodes = page.locator(
                 'iframe[src*="captcha" i], iframe[title*="challenge" i], '
                 '[data-testid*="captcha" i], [class*="captcha" i]'
-            ).count())
+            )
+            return any(nodes.nth(i).is_visible() for i in range(nodes.count()))
         except Exception:
             return False
 
@@ -102,7 +103,8 @@ class ChatGPTClient:
         # Deliberately strict: never use generic main/.markdown text as proof of an answer.
         try:
             data = page.evaluate("""() => {
-                const nodes = [...document.querySelectorAll('[data-message-author-role="assistant"]')];
+                const nodes = [...document.querySelectorAll('[data-message-author-role="assistant"]')]
+                    .filter(n => n.getClientRects().length || n.offsetHeight);
                 const values = nodes.map(n => (n.innerText || n.textContent || '')
                     .replace(/\\u00a0/g, ' ').trim()).filter(Boolean);
                 return {count: values.length, text: values.length ? values[values.length - 1] : ''};
@@ -115,7 +117,8 @@ class ChatGPTClient:
     def user_message_snapshot(self, page):
         try:
             data = page.evaluate("""() => {
-                const nodes = [...document.querySelectorAll('[data-message-author-role="user"]')];
+                const nodes = [...document.querySelectorAll('[data-message-author-role="user"]')]
+                    .filter(n => n.getClientRects().length || n.offsetHeight);
                 const values = nodes.map(n => (n.innerText || n.textContent || '')
                     .replace(/\\u00a0/g, ' ').trim()).filter(Boolean);
                 return {count: values.length, last: values.length ? values[values.length - 1] : ''};
