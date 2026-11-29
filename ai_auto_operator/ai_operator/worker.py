@@ -386,7 +386,11 @@ class OperatorWorker(threading.Thread):
         self.log("__LIVE_CLEAR__")
         self.log("منتظر پایان تولید پاسخ ChatGPT هستم...")
         deadline = time.time() + timeout
-        saw_generation = bool(allow_existing)
+        # A visible Stop button alone is not proof that a NEW answer started.
+        # Require the assistant text to differ from the snapshot taken before send.
+        saw_generation = False
+        new_answer_seen = False
+        wait_started_at = time.time()
         last_text = ""
         stable_since = None
         idle_since = None
@@ -403,17 +407,24 @@ class OperatorWorker(threading.Thread):
 
             generating = self._is_generating(page)
             now = time.time()
-            if generating:
-                saw_generation = True
-                # Any visible generation signal resets the idle timer. Text may
-                # pause for a while during long reasoning/tool activity.
-                idle_since = None
-            elif idle_since is None:
-                idle_since = now
 
             count, assistant_text = self._assistant_messages(page)
             live_text = self._live_answer_text(page)
             display_text = assistant_text or live_text
+
+            # Only a changed assistant response proves that ChatGPT has begun
+            # answering this turn. A stale/false-positive Stop button must not
+            # keep the worker waiting forever or mark an old answer as new.
+            if display_text and (not previous_text or display_text.strip() != previous_text.strip()):
+                new_answer_seen = True
+                saw_generation = True
+
+            if generating and new_answer_seen:
+                # A real generation signal after new answer content appears
+                # blocks completion while the response is still being written.
+                idle_since = None
+            elif not generating and idle_since is None:
+                idle_since = now
 
             if live_text and live_text != last_live_text and now - last_live_emit >= 0.35:
                 self.log("__LIVE_TEXT__" + live_text)
@@ -425,7 +436,8 @@ class OperatorWorker(threading.Thread):
                     self.log(
                         f"وضعیت تشخیصی | generating={generating} | "
                         f"assistant_messages={count} | assistant_chars={len(assistant_text)} | "
-                        f"live_chars={len(live_text)} | generation_seen={saw_generation} | "
+                        f"live_chars={len(live_text)} | new_answer_seen={new_answer_seen} | "
+                        f"generation_seen={saw_generation} | "
                         f"idle_seconds={int(now - idle_since) if idle_since else 0}"
                     )
                 except Exception:
@@ -435,23 +447,39 @@ class OperatorWorker(threading.Thread):
             changed_from_previous = bool(display_text) and (
                 display_text != previous_text if previous_text else bool(assistant_text or live_text)
             )
-            if saw_generation and changed_from_previous and display_text:
+            if new_answer_seen and changed_from_previous and display_text:
                 if display_text != last_text:
                     last_text = display_text
                     stable_since = now
-                # Completion requires BOTH an unchanged answer and a continuous
-                # 25-second period with no generation indicator. A temporary
-                # disappearance of the Stop button can no longer finish a turn.
+                # Completion requires a changed answer, stable text, and no
+                # active generation signal. The signal cannot establish that a
+                # new answer exists by itself.
                 elif (not generating and stable_since and idle_since
                       and now - stable_since >= 25 and now - idle_since >= 25):
                     return {
                         "status": "completed",
-                        "message": "تولید پاسخ متوقف شده و متن و وضعیت تولید برای ۲۵ ثانیه پایدار مانده‌اند.",
+                        "message": "پاسخ جدید دریافت شد و متن و وضعیت تولید برای ۲۵ ثانیه پایدار مانده‌اند.",
                         "text": display_text,
                     }
-            else:
-                if generating:
-                    stable_since = None
+
+            # If the composer cleared but no new assistant text ever appears,
+            # do not wait the full 15-minute timeout on a stale Stop indicator.
+            if not new_answer_seen and now - wait_started_at >= 120:
+                return {
+                    "status": "no_response",
+                    "message": "ارسال پیام انجام شد، اما تا ۱۲۰ ثانیه پاسخ جدیدی از دستیار ظاهر نشد؛ وضعیت تولید به‌تنهایی معتبر نیست. برای جلوگیری از ارسال تکراری، اجرا متوقف شد.",
+                    "text": "",
+                }
+
+            # If a new answer appeared but the UI keeps claiming generation
+            # long after its text stopped changing, stop safely for inspection.
+            if (new_answer_seen and generating and stable_since
+                    and now - stable_since >= 180):
+                return {
+                    "status": "generation_stuck",
+                    "message": "متن پاسخ جدید ۱۸۰ ثانیه تغییری نکرده، اما نشانگر تولید همچنان فعال است؛ اجرا برای بررسی متوقف شد.",
+                    "text": "",
+                }
 
             time.sleep(2)
 
