@@ -122,21 +122,23 @@ class OperatorWorker(threading.Thread):
         return None
 
     def _assistant_messages(self, page):
-        loc = page.locator('[data-message-author-role="assistant"]')
-        try:
-            count = loc.count()
-            if count:
-                last = loc.nth(count - 1)
-                return count, last.inner_text(timeout=4000).strip()
-        except Exception:
-            pass
-        try:
-            articles = page.locator("main article")
-            count = articles.count()
-            if count:
-                return count, articles.nth(count - 1).inner_text(timeout=4000).strip()
-        except Exception:
-            pass
+        selectors = [
+            '[data-message-author-role="assistant"]',
+            'main [data-testid^="conversation-turn-"]',
+            'main article',
+        ]
+        for selector in selectors:
+            try:
+                loc = page.locator(selector)
+                count = loc.count()
+                if count:
+                    for i in range(count - 1, -1, -1):
+                        item = loc.nth(i)
+                        text = item.inner_text(timeout=2500).strip()
+                        if text:
+                            return count, text
+            except Exception:
+                pass
         return 0, ""
 
     def _is_generating(self, page):
@@ -256,11 +258,11 @@ class OperatorWorker(threading.Thread):
             time.sleep(2)
         return False, "خلاصه در گفت‌وگوی جدید تأیید نشد؛ توقف ایمن."
 
-    def _wait_until_idle(self, page, previous_count, timeout=900):
+    def _wait_until_idle(self, page, previous_count, previous_text="", timeout=900):
         self.log("در حال تشخیص وضعیت پاسخ...")
         deadline = time.time() + timeout
         saw_new = False
-        last_text = None
+        last_text = ""
         stable_since = None
         while time.time() < deadline and not self._stop_event.is_set():
             if self._is_context_full(page):
@@ -270,20 +272,23 @@ class OperatorWorker(threading.Thread):
                 return {"status": kind, "message": message, "text": ""}
             count, text = self._assistant_messages(page)
             generating = self._is_generating(page)
-            if count > previous_count:
+
+            # Some ChatGPT layouts change their message DOM attributes. Detect a
+            # new answer by either its message count or a changed final message.
+            if count > previous_count or (text and text != previous_text):
                 saw_new = True
+
             if saw_new and text:
                 if text != last_text:
                     last_text = text
                     stable_since = time.time()
                 elif not generating and stable_since and time.time() - stable_since >= 12:
                     return {"status": "completed", "message": "پاسخ پایان یافته و متن ثابت مانده است.", "text": text}
-            elif not generating and count > previous_count and stable_since is None:
-                stable_since = time.time()
             time.sleep(2)
+
         if self._stop_event.is_set():
             return {"status": "stopped", "message": "توقف دستی", "text": ""}
-        return {"status": "timeout", "message": "پایان پاسخ در مهلت ۱۵ دقیقه‌ای تشخیص داده نشد.", "text": ""}
+        return {"status": "timeout", "message": "تشخیص پاسخ بیش از ۱۵ دقیقه طول کشید؛ متن فعلی حفظ شد و اجرای خودکار متوقف می‌شود.", "text": ""}
 
     def _retry_network(self, page):
         for attempt in range(1, self.max_retries + 1):
@@ -386,10 +391,10 @@ class OperatorWorker(threading.Thread):
                         "برای اعلام پایان قطعی، عبارت «" +
                         (self.done_phrase or "مأموریت تکمیل شد") + "» را بنویس."
                     )
-                    count, _ = self._assistant_messages(page)
+                    count, previous_text = self._assistant_messages(page)
                     self._send(page, initial)
                     self._save_state(turn=1, conversation_url=page.url, status="running", last_answer="")
-                    result = self._wait_until_idle(page, count)
+                    result = self._wait_until_idle(page, count, previous_text)
                     turn = 1
                 else:
                     result = {"status": "completed", "text": prior.get("last_answer", ""),
@@ -407,8 +412,8 @@ class OperatorWorker(threading.Thread):
                         continue
                     if result["status"] == "network":
                         if self._retry_network(page):
-                            count, _ = self._assistant_messages(page)
-                            result = self._wait_until_idle(page, max(0, count - 1))
+                            count, previous_text = self._assistant_messages(page)
+                            result = self._wait_until_idle(page, max(0, count - 1), previous_text)
                             continue
                         self.log("بازیابی شبکه موفق نبود؛ توقف ایمن.")
                         break
@@ -437,12 +442,12 @@ class OperatorWorker(threading.Thread):
                     if self._stop_event.is_set():
                         break
 
-                    count, _ = self._assistant_messages(page)
+                    count, previous_text = self._assistant_messages(page)
                     self._send(page, "ادامه بده؛ دقیقاً از آخرین نقطه ادامه بده و کارهای انجام‌شده را تکرار نکن. اگر محدودیت حساب، نیاز به ورود، تأیید امنیتی یا مانع واقعی وجود دارد، به‌جای تلاش برای دور زدن آن، واضح گزارش بده.")
                     turn += 1
                     self._save_state(turn=turn, conversation_url=page.url, status="running",
                                      last_answer=answer[-12000:])
-                    result = self._wait_until_idle(page, count)
+                    result = self._wait_until_idle(page, count, previous_text)
 
                 if self._stop_event.is_set():
                     self._save_state(status="paused", turn=turn, conversation_url=page.url)
