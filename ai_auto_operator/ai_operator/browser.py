@@ -77,10 +77,22 @@ class BrowserManager:
         return self.page
 
     def close(self):
-        # Do not kill the user's Chrome process; only detach Playwright resources.
+        # This manager owns the dedicated Chrome process it created.
         try:
             if self.browser:
                 self.browser.close()
         except Exception:
             pass
-        self.page = self.context = self.browser = None
+        if self.process and self.process.poll() is None:
+            try:
+                self.process.terminate()
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                try:
+                    self.process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    pass
+            except OSError:
+                pass
+        self.page = self.context = self.browser = self.process = None
