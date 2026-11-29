@@ -55,3 +55,46 @@ class SendReceipt:
     user_count_before: int
     user_count_after: int
     confirmed: bool
+
+class InvalidTransition(RuntimeError):
+    pass
+
+
+class RunStateMachine:
+    """In-memory guard for the operator's high-level lifecycle."""
+
+    _ALLOWED = {
+        Phase.STARTING: {Phase.WAITING_FOR_PAGE, Phase.ERROR, Phase.STOPPED},
+        Phase.WAITING_FOR_PAGE: {Phase.INSPECTING, Phase.BLOCKED, Phase.ERROR, Phase.STOPPED},
+        Phase.INSPECTING: {
+            Phase.READY_TO_SEND, Phase.WAITING_FOR_RESPONSE, Phase.CONTEXT_ROLLOVER,
+            Phase.BLOCKED, Phase.ERROR, Phase.STOPPED,
+        },
+        Phase.READY_TO_SEND: {
+            Phase.SENDING, Phase.WAITING_FOR_RESPONSE, Phase.CONTEXT_ROLLOVER,
+            Phase.BLOCKED, Phase.ERROR, Phase.STOPPED,
+        },
+        Phase.SENDING: {Phase.WAITING_FOR_RESPONSE, Phase.BLOCKED, Phase.ERROR, Phase.STOPPED},
+        Phase.WAITING_FOR_RESPONSE: {
+            Phase.READY_TO_SEND, Phase.CONTEXT_ROLLOVER, Phase.BLOCKED, Phase.ERROR, Phase.STOPPED,
+        },
+        Phase.CONTEXT_ROLLOVER: {
+            Phase.READY_TO_SEND, Phase.SENDING, Phase.WAITING_FOR_RESPONSE,
+            Phase.BLOCKED, Phase.ERROR, Phase.STOPPED,
+        },
+        Phase.BLOCKED: {Phase.WAITING_FOR_PAGE, Phase.INSPECTING, Phase.STOPPED, Phase.ERROR},
+        Phase.STOPPED: {Phase.STARTING},
+        Phase.ERROR: {Phase.STARTING},
+    }
+
+    def __init__(self):
+        self.current = Phase.STARTING
+
+    def transition(self, target):
+        target = target if isinstance(target, Phase) else Phase(target)
+        if target == self.current:
+            return self.current
+        if target not in self._ALLOWED[self.current]:
+            raise InvalidTransition(f"Invalid operator transition: {self.current.value} -> {target.value}")
+        self.current = target
+        return self.current
