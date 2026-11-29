@@ -115,6 +115,11 @@ class OperatorWorker(threading.Thread):
         old_url = page.url
         if not self._is_context_full(page):
             return False, "عبارت Context window full پیدا نشد."
+        self._save_state(
+            turn=turn, status="running", conversation_url=old_url,
+            phase=Phase.CONTEXT_ROLLOVER.value, context_transfer="starting",
+            pending_prompt="ادامه بده",
+        )
         if not self.chat.click_new_chat(page):
             return False, "دکمه New chat پیدا نشد."
         self.log("Context window full شناسایی شد؛ New chat کلیک شد.")
@@ -285,14 +290,72 @@ class OperatorWorker(threading.Thread):
                     return
 
                 resume_result = None
-                same_run = bool(prior and prior.get("conversation_url") == page.url
-                                and prior.get("status") in ("running", "paused"))
+                context_resume = bool(
+                    prior
+                    and prior.get("phase") == Phase.CONTEXT_ROLLOVER.value
+                    and prior.get("status") in ("running", "paused")
+                )
+                same_run = context_resume or bool(
+                    prior and prior.get("conversation_url") == page.url
+                    and prior.get("status") in ("running", "paused")
+                )
                 if same_run:
                     phase = prior.get("phase", "unknown")
                     self.log(f"وضعیت قبلی پیدا شد؛ مرحله ثبت‌شده: {turn} | فاز={phase}.")
                     count, current_text = self._assistant_messages(page)
-                    if phase in (
-                        SendStatus.PREPARED.value,
+                    if phase == Phase.CONTEXT_ROLLOVER.value:
+                        if self._is_context_full(page):
+                            resume_result = {
+                                "status": "context_full", "text": "",
+                                "message": "انتقال Context در اجرای قبلی نیمه‌کاره مانده؛ ادامه انتقال را تکمیل می‌کنم."
+                            }
+                        elif page.url != prior.get("conversation_url") and self._is_ready_for_input(page):
+                            self.log("صفحه جدید پس از انتقال قبلی پیدا شد؛ ادامه را بدون تکرار مأموریت ارسال می‌کنم.")
+                            next_turn = turn + 1
+                            self._save_state(
+                                turn=next_turn, status="running", conversation_url=page.url,
+                                phase=SendStatus.PREPARED.value, send_status=SendStatus.PREPARED.value,
+                                context_transfer="verified", pending_prompt="ادامه بده",
+                                last_answer="", last_answer_hash="",
+                            )
+                            self._send(page, "ادامه بده")
+                            turn = next_turn
+                            self._save_state(
+                                turn=turn, status="running", conversation_url=page.url,
+                                phase=Phase.WAITING_FOR_RESPONSE.value, send_status=SendStatus.SENT.value,
+                                context_transfer="verified", pending_prompt="ادامه بده",
+                                last_answer="", last_answer_hash="",
+                            )
+                            count, previous_text = self._last_send_baseline
+                            resume_result = self._wait_until_idle(page, count, previous_text)
+                        else:
+                            resume_result = {
+                                "status": "unreadable", "text": "",
+                                "message": "وضعیت انتقال Context پس از راه‌اندازی مجدد قابل تأیید نیست؛ توقف امن."
+                            }
+                    elif phase == SendStatus.PREPARED.value:
+                        pending = prior.get("pending_prompt") or "ادامه بده"
+                        _, latest_user = self._user_message_snapshot(page)
+                        if " ".join(latest_user.split()) == " ".join(pending.split()):
+                            saved_previous = (prior.get("last_answer") or "").strip()
+                            saved_hash = prior.get("last_answer_hash") or ""
+                            baseline = current_text if self._answer_matches_saved(current_text, saved_previous, saved_hash) else saved_previous
+                            resume_result = self._wait_until_idle(page, count, baseline)
+                        elif self._is_ready_for_input(page):
+                            self.log("ارسال قبلی هنوز آغاز نشده؛ ارسال آماده‌شده را یک‌بار اجرا می‌کنم.")
+                            self._send(page, pending)
+                            self._save_state(
+                                phase=Phase.WAITING_FOR_RESPONSE.value,
+                                send_status=SendStatus.SENT.value,
+                            )
+                            count, previous_text = self._last_send_baseline
+                            resume_result = self._wait_until_idle(page, count, previous_text)
+                        else:
+                            resume_result = {
+                                "status": "unreadable", "text": "",
+                                "message": "پیام آماده ارسال است اما صفحه هنوز آماده دریافت نیست."
+                            }
+                    elif phase in (
                         SendStatus.SENDING.value,
                         Phase.WAITING_FOR_RESPONSE.value,
                     ):
