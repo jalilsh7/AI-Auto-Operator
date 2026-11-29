@@ -41,11 +41,7 @@ class App:
         ttk.Label(main, text="دستور مأموریت / دستورالعمل اصلی:").pack(anchor="w")
         self.mission = tk.Text(main, height=7, wrap="word")
         self.mission.pack(fill="x", pady=(3, 8))
-        self.mission.insert("1.0",
-            "این پروژه را مرحله‌به‌مرحله تا تکمیل واقعی ادامه بده. "
-            "برای کارهای عادی منتظر تأیید من نمان. پس از پایان هر مرحله، "
-            "مرحله بعدی را انجام بده. اگر مانع واقعی، نیاز به دسترسی یا تصمیم مهم وجود داشت، توقف کن و دقیق گزارش بده. "
-            "وضعیت کار و کارهای باقی‌مانده را ثبت کن. چیزی را که انجام نداده‌ای تمام‌شده اعلام نکن.")
+        self.mission.insert("1.0", "ادامه بده")
 
         ttk.Label(main, text="لینک گفت‌وگوی ChatGPT:").pack(anchor="w", pady=(2, 0))
         url_row = ttk.Frame(main)
@@ -55,21 +51,10 @@ class App:
         self.chat_url.insert(0, "https://chatgpt.com/")
         ttk.Button(url_row, text="چسباندن لینک", command=self.paste_chat_url).pack(side="left", padx=(8, 0))
 
-        row2 = ttk.Frame(main)
-        row2.pack(fill="x", pady=4)
-        ttk.Label(row2, text="حداکثر ادامه خودکار:").pack(side="left")
-        self.max_turns = ttk.Spinbox(row2, from_=1, to=100, width=6)
-        self.max_turns.set("20")
-        self.max_turns.pack(side="left", padx=8)
-        ttk.Label(row2, text="فاصله بین ارسال‌ها (ثانیه):").pack(side="left", padx=(18, 0))
-        self.interval = ttk.Spinbox(row2, from_=30, to=3600, increment=30, width=7)
-        self.interval.set("90")
-        self.interval.pack(side="left", padx=8)
-
         self.resume_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(main, text="بازیابی وضعیت اجرای قبلی همین مأموریت", variable=self.resume_var).pack(anchor="w", pady=3)
 
-        ttk.Label(main, text="روش استفاده: لینک مکالمه را وارد کن؛ Chrome همان صفحه را باز می‌کند. پس از ورود و آماده‌شدن کادر پیام، دکمه تأیید فعال می‌شود.",
+        ttk.Label(main, text="روش استفاده: لینک مکالمه را وارد کن و شروع را بزن. پس از ورود به حساب، اپراتور صفحه را خودکار تشخیص می‌دهد و بدون تأیید دستی ادامه می‌دهد. پایش وضعیت هر ۲ ثانیه انجام می‌شود و بین پیام‌ها تأخیر ثابت وجود ندارد.",
                   wraplength=700).pack(anchor="w", pady=8)
 
         buttons = ttk.Frame(main)
@@ -78,8 +63,6 @@ class App:
         self.start_btn.pack(side="left", padx=(0, 8))
         self.stop_btn = ttk.Button(buttons, text="توقف", command=self.stop, state="disabled")
         self.stop_btn.pack(side="left")
-        self.confirm_btn = ttk.Button(buttons, text="تأیید صفحه و ادامه", command=self.confirm_page, state="disabled")
-        self.confirm_btn.pack(side="left", padx=8)
         ttk.Button(buttons, text="باز کردن فایل گزارش", command=self.open_log).pack(side="right")
         ttk.Button(buttons, text="کپی گزارش", command=self.copy_log).pack(side="right", padx=8)
 
@@ -142,12 +125,8 @@ class App:
         if not mission:
             messagebox.showwarning("دستور لازم است", "متن مأموریت را وارد کن.")
             return
-        try:
-            max_turns = int(self.max_turns.get())
-            interval = int(self.interval.get())
-        except ValueError:
-            messagebox.showerror("مقدار نامعتبر", "تعداد و فاصله زمانی باید عدد باشند.")
-            return
+        max_turns = 1000000
+        interval = 0
         self.write_log("=" * 50)
         self.write_log(f"شروع اجرای جدید | Python={__import__('sys').version.split()[0]} | OS={__import__('platform').platform()}")
         self.write_log(f"تنظیمات: max_turns={max_turns}, interval_seconds={interval}, resume={self.resume_var.get()}")
@@ -165,12 +144,6 @@ class App:
         self.start_btn.configure(state="disabled")
         self.stop_btn.configure(state="normal")
 
-    def confirm_page(self):
-        if self.worker and self.worker.is_alive():
-            self.worker.confirm_page()
-            self.confirm_btn.configure(state="disabled")
-            self.write_log("تأیید صفحه ثبت شد.")
-
     def stop(self):
         if self.worker:
             self.worker.stop()
@@ -181,8 +154,7 @@ class App:
             while True:
                 msg = self.log_queue.get_nowait()
                 if msg == "__PAGE_READY__":
-                    self.confirm_btn.configure(state="normal")
-                    msg = "صفحه گفت‌وگو آماده است؛ حالا «تأیید صفحه و ادامه» را بزن."
+                    msg = "صفحه مکالمه آماده است؛ اپراتور به‌صورت خودکار ادامه می‌دهد."
                 if msg == "__LIVE_CLEAR__":
                     self.live_answer.configure(state="normal")
                     self.live_answer.delete("1.0", "end")
@@ -206,7 +178,6 @@ class App:
         if self.worker and not self.worker.is_alive():
             self.start_btn.configure(state="normal")
             self.stop_btn.configure(state="disabled")
-            self.confirm_btn.configure(state="disabled")
         self.root.after(500, self._poll_logs)
 
     def close(self):
