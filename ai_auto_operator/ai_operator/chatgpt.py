@@ -78,7 +78,7 @@ class ChatGPTClient:
                     .replace(/\\u00a0/g, ' ').trim()).filter(Boolean);
                 return {count: values.length, text: values.length ? values[values.length - 1] : ''};
             }""")
-            return int((data || {}).get("count") || 0), (data || {}).get("text") || ""
+            return int((data or {}).get("count") or 0), (data or {}).get("text") or ""
         except Exception as exc:
             self.log(f"خواندن پیام دستیار ناموفق بود: {exc}")
             return 0, ""
