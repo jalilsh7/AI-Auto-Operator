@@ -163,7 +163,7 @@ class ChatGPTClient:
         if not notice and composer is None:
             notice = body
         blocker, _ = self.classify_blocker(notice, url, self.has_human_challenge(page))
-        context_full = self.is_context_full(page)
+        context_full = self.is_context_full(page, body)
         return PageObservation(
             url=url,
             composer_visible=bool(composer and composer.is_visible()),
@@ -240,8 +240,9 @@ class ChatGPTClient:
         except Exception:
             return ""
 
-    def is_context_full(self, page):
-        if "context window full" not in self.body_text(page):
+    def is_context_full(self, page, body_text=None):
+        body = body_text if body_text is not None else self.body_text(page)
+        if "context window full" not in body:
             return False
         try:
             button = page.get_by_role("button", name=re.compile(r"^New chat$", re.I))
