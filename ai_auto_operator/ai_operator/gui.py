@@ -32,6 +32,11 @@ class App:
             "مرحله بعدی را انجام بده. اگر مانع واقعی، نیاز به دسترسی یا تصمیم مهم وجود داشت، توقف کن و دقیق گزارش بده. "
             "وضعیت کار و کارهای باقی‌مانده را ثبت کن. چیزی را که انجام نداده‌ای تمام‌شده اعلام نکن.")
 
+        ttk.Label(main, text="لینک گفت‌وگوی ChatGPT:").pack(anchor="w", pady=(2, 0))
+        self.chat_url = ttk.Entry(main)
+        self.chat_url.pack(fill="x", pady=(3, 8))
+        self.chat_url.insert(0, "https://chatgpt.com/")
+
         row = ttk.Frame(main)
         row.pack(fill="x", pady=4)
         ttk.Label(row, text="عبارت تشخیص پایان (اختیاری):").pack(side="left")
@@ -53,7 +58,7 @@ class App:
         self.resume_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(main, text="بازیابی وضعیت اجرای قبلی همین مأموریت", variable=self.resume_var).pack(anchor="w", pady=3)
 
-        ttk.Label(main, text="روش استفاده: ابتدا Chrome باز می‌شود؛ خودت وارد ChatGPT شو و مکالمه موردنظر را باز کن. سپس «شروع» را بزن.",
+        ttk.Label(main, text="روش استفاده: لینک مکالمه را وارد کن؛ Chrome همان صفحه را باز می‌کند. پس از ورود و آماده‌شدن کادر پیام، دکمه تأیید فعال می‌شود.",
                   wraplength=700).pack(anchor="w", pady=8)
 
         buttons = ttk.Frame(main)
@@ -79,6 +84,10 @@ class App:
         if self.worker and self.worker.is_alive():
             return
         mission = self.mission.get("1.0", "end").strip()
+        chat_url = self.chat_url.get().strip()
+        if not (chat_url.startswith("https://chatgpt.com/") or chat_url.startswith("https://chat.openai.com/")):
+            messagebox.showwarning("لینک نامعتبر", "لینک باید با https://chatgpt.com/ یا https://chat.openai.com/ شروع شود.")
+            return
         if not mission:
             messagebox.showwarning("دستور لازم است", "متن مأموریت را وارد کن.")
             return
@@ -95,6 +104,7 @@ class App:
             interval_seconds=interval,
             logger=self.write_log,
             resume=self.resume_var.get(),
+            conversation_url=chat_url,
         )
         self.worker.start()
         self.start_btn.configure(state="disabled")
@@ -115,6 +125,9 @@ class App:
         try:
             while True:
                 msg = self.log_queue.get_nowait()
+                if msg == "__PAGE_READY__":
+                    self.confirm_btn.configure(state="normal")
+                    msg = "صفحه گفت‌وگو آماده است؛ حالا «تأیید صفحه و ادامه» را بزن."
                 self.log.configure(state="normal")
                 self.log.insert("end", msg + "\n")
                 self.log.see("end")
