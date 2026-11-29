@@ -90,8 +90,13 @@ class App:
         ttk.Button(buttons, text="باز کردن فایل گزارش", command=self.open_log).pack(side="right")
         ttk.Button(buttons, text="کپی گزارش", command=self.copy_log).pack(side="right", padx=8)
 
+        ttk.Label(main, text="پاسخ زنده ChatGPT:").pack(anchor="w", pady=(8, 2))
+        self.live_answer = tk.Text(main, height=10, wrap="word", state="disabled",
+                                   bg="#101820", fg="#e8eef2")
+        self.live_answer.pack(fill="both", expand=True)
+
         ttk.Label(main, text="گزارش اجرا:").pack(anchor="w", pady=(8, 2))
-        self.log = tk.Text(main, height=15, wrap="word", state="disabled", bg="#101820", fg="#e8eef2")
+        self.log = tk.Text(main, height=7, wrap="word", state="disabled", bg="#17232d", fg="#cbd5dc")
         self.log.pack(fill="both", expand=True)
 
         self.root.after(300, self._poll_logs)
@@ -109,10 +114,12 @@ class App:
             messagebox.showwarning("کلیپ‌بورد خالی است", "ابتدا لینک را کپی کن و دوباره روی «چسباندن لینک» بزن.")
 
     def write_log(self, msg):
-        try:
-            self.file_logger.info(str(msg).replace("\\n", " | "))
-        except Exception:
-            pass
+        # Live answer payloads are UI updates, not operational log entries.
+        if not str(msg).startswith(("__LIVE_TEXT__", "__LIVE_CLEAR__")):
+            try:
+                self.file_logger.info(str(msg).replace("\\n", " | "))
+            except Exception:
+                pass
         self.log_queue.put(msg)
 
     def open_log(self):
@@ -183,6 +190,20 @@ class App:
                 if msg == "__PAGE_READY__":
                     self.confirm_btn.configure(state="normal")
                     msg = "صفحه گفت‌وگو آماده است؛ حالا «تأیید صفحه و ادامه» را بزن."
+                if msg == "__LIVE_CLEAR__":
+                    self.live_answer.configure(state="normal")
+                    self.live_answer.delete("1.0", "end")
+                    self.live_answer.insert("1.0", "منتظر شروع پاسخ ChatGPT...")
+                    self.live_answer.configure(state="disabled")
+                    continue
+                if str(msg).startswith("__LIVE_TEXT__"):
+                    live_text = str(msg)[len("__LIVE_TEXT__"):]
+                    self.live_answer.configure(state="normal")
+                    self.live_answer.delete("1.0", "end")
+                    self.live_answer.insert("1.0", live_text)
+                    self.live_answer.see("end")
+                    self.live_answer.configure(state="disabled")
+                    continue
                 self.log.configure(state="normal")
                 self.log.insert("end", msg + "\n")
                 self.log.see("end")
