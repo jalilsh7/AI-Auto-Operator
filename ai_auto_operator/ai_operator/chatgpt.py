@@ -1,0 +1,209 @@
+"""The only module allowed to inspect or manipulate the ChatGPT page."""
+import re
+import time
+
+from .models import PageObservation, SendReceipt
+
+
+class ChatGPTClient:
+    RATE_LIMIT_PATTERNS = (
+        "you've reached your limit", "you have reached your limit", "message limit",
+        "try again later", "too many requests", "usage limit", "limit reached",
+        "محدودیت استفاده", "به محدودیت", "بعداً دوباره", "بعدا دوباره",
+    )
+    NETWORK_PATTERNS = (
+        "network error", "connection lost", "connection error", "something went wrong",
+        "مشکل در اتصال", "خطای شبکه", "اتصال قطع", "مشکلی پیش آمد",
+    )
+    AUTH_PATTERNS = ("session expired", "your session has expired", "نشست شما منقضی")
+    HUMAN_PATTERNS = (
+        "verify you are human", "captcha", "security check",
+        "تأیید کنید انسان هستید", "تایید کنید انسان هستید",
+    )
+
+    def __init__(self, logger=None, stop_event=None):
+        self.log = logger or (lambda _message: None)
+        self.stop_event = stop_event
+
+    @staticmethod
+    def _clean(text):
+        return " ".join((text or "").replace("\\u00a0", " ").split())
+
+    def body_text(self, page):
+        try:
+            return page.locator("body").inner_text(timeout=4000).lower()
+        except Exception:
+            return ""
+
+    def detect_blocker(self, page):
+        text = self.body_text(page)
+        url = page.url.lower()
+        if any(p in text for p in self.HUMAN_PATTERNS):
+            return "human_check", "تأیید امنیتی/CAPTCHA دیده شد؛ اقدام دستی لازم است."
+        if any(p in text for p in self.RATE_LIMIT_PATTERNS):
+            return "rate_limit", "احتمالاً محدودیت مصرف یا سقف پیام حساب فعال شده است."
+        if any(p in url for p in ("/auth/", "/login", "auth.openai.com")) or any(p in text for p in self.AUTH_PATTERNS):
+            return "login", "نشست ورود معتبر نیست؛ در مرورگر وارد حساب شو."
+        if any(p in text for p in self.NETWORK_PATTERNS):
+            return "network", "پیام خطای شبکه یا خطای موقت صفحه شناسایی شد."
+        return None, None
+
+    def find_composer(self, page):
+        selectors = (
+            "#prompt-textarea",
+            'div[contenteditable="true"][data-testid="composer"]',
+            'div[contenteditable="true"]',
+            "textarea",
+        )
+        for selector in selectors:
+            try:
+                loc = page.locator(selector)
+                for index in range(loc.count() - 1, -1, -1):
+                    item = loc.nth(index)
+                    if item.is_visible() and item.is_enabled():
+                        return item
+            except Exception:
+                continue
+        return None
+
+    def assistant_messages(self, page):
+        # Deliberately strict: never use generic main/.markdown text as proof of an answer.
+        try:
+            data = page.evaluate("""() => {
+                const nodes = [...document.querySelectorAll('[data-message-author-role="assistant"]')];
+                const values = nodes.map(n => (n.innerText || n.textContent || '')
+                    .replace(/\\u00a0/g, ' ').trim()).filter(Boolean);
+                return {count: values.length, text: values.length ? values[values.length - 1] : ''};
+            }""")
+            return int((data || {}).get("count") || 0), (data || {}).get("text") || ""
+        except Exception as exc:
+            self.log(f"خواندن پیام دستیار ناموفق بود: {exc}")
+            return 0, ""
+
+    def user_message_snapshot(self, page):
+        try:
+            data = page.evaluate("""() => {
+                const nodes = [...document.querySelectorAll('[data-message-author-role="user"]')];
+                const values = nodes.map(n => (n.innerText || n.textContent || '')
+                    .replace(/\\u00a0/g, ' ').trim()).filter(Boolean);
+                return {count: values.length, last: values.length ? values[values.length - 1] : ''};
+            }""")
+            return int((data or {}).get("count") or 0), (data or {}).get("last") or ""
+        except Exception:
+            return 0, ""
+
+    def is_generating(self, page):
+        selectors = (
+            '[data-testid="stop-button"]',
+            'button[aria-label*="Stop generating" i]',
+            'button[aria-label*="Stop streaming" i]',
+            'button[aria-label*="توقف"]',
+        )
+        for selector in selectors:
+            try:
+                loc = page.locator(selector)
+                for index in range(loc.count()):
+                    node = loc.nth(index)
+                    if node.is_visible() and node.is_enabled():
+                        return True
+            except Exception:
+                continue
+        return False
+
+    def is_ready_for_input(self, page):
+        composer = self.find_composer(page)
+        return bool(
+            composer is not None
+            and composer.is_visible()
+            and composer.is_enabled()
+            and not self.is_generating(page)
+        )
+
+    def observe(self, page):
+        composer = self.find_composer(page)
+        assistant_count, assistant_text = self.assistant_messages(page)
+        user_count, user_text = self.user_message_snapshot(page)
+        blocker, _ = self.detect_blocker(page)
+        body = self.body_text(page)
+        return PageObservation(
+            url=page.url,
+            composer_visible=bool(composer and composer.is_visible()),
+            composer_enabled=bool(composer and composer.is_enabled()),
+            generating=self.is_generating(page),
+            assistant_count=assistant_count,
+            assistant_text=assistant_text,
+            latest_user_text=user_text,
+            user_count=user_count,
+            context_full="context window full" in body,
+            blocker=blocker or "",
+        )
+
+    def send(self, page, text):
+        composer = self.find_composer(page)
+        if composer is None:
+            raise RuntimeError("کادر پیام فعال پیدا نشد.")
+        before_count, _ = self.user_message_snapshot(page)
+        composer.click()
+        composer.fill(text)
+        clicked = False
+        for selector in (
+            'button[data-testid="send-button"]',
+            'button[aria-label*="Send"]',
+            'button[aria-label*="ارسال"]',
+        ):
+            try:
+                loc = page.locator(selector)
+                for index in range(loc.count() - 1, -1, -1):
+                    button = loc.nth(index)
+                    if button.is_visible() and button.is_enabled():
+                        button.click(timeout=5000)
+                        clicked = True
+                        break
+            except Exception:
+                continue
+            if clicked:
+                break
+        if not clicked:
+            composer.press("Enter")
+
+        expected = self._clean(text)
+        while not (self.stop_event and self.stop_event.is_set()):
+            current = self.find_composer(page)
+            try:
+                value = current.input_value(timeout=700) if current else "pending"
+            except Exception:
+                try:
+                    value = current.inner_text(timeout=700) if current else "pending"
+                except Exception:
+                    value = "pending"
+            after_count, latest = self.user_message_snapshot(page)
+            if after_count > before_count and self._clean(latest) == expected and not (value or "").strip():
+                return SendReceipt(text=text, user_count_before=before_count,
+                                   user_count_after=after_count, confirmed=True)
+            time.sleep(0.5)
+        raise RuntimeError("ارسال پیام پیش از تأیید متوقف شد.")
+
+    def live_answer_text(self, page):
+        # Display-only fallback is allowed here; it is never used for completion.
+        try:
+            return page.evaluate("""() => {
+                const visible = el => !!(el && (el.getClientRects().length || el.offsetHeight));
+                const nodes = [...document.querySelectorAll('[data-message-author-role="assistant"]')].filter(visible);
+                if (nodes.length) return (nodes[nodes.length - 1].innerText || '').trim();
+                const main = document.querySelector('main');
+                return main && visible(main) ? (main.innerText || '').trim().slice(-12000) : '';
+            }""") or ""
+        except Exception:
+            return ""
+
+    def is_context_full(self, page):
+        return "context window full" in self.body_text(page)
+
+    def click_new_chat(self, page):
+        button = page.get_by_role("button", name=re.compile(r"^New chat$", re.I))
+        for index in range(button.count()):
+            item = button.nth(index)
+            if item.is_visible() and item.is_enabled():
+                item.click(timeout=10000)
+                return True
+        return False
