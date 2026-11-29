@@ -17,6 +17,15 @@ class StateStoreTests(unittest.TestCase):
             self.assertEqual(store.load("mission-a")["phase"], "sending")
             self.assertIsNone(store.load("mission-b"))
 
+    def test_new_mission_does_not_inherit_previous_run_fields(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = StateStore(Path(folder) / "state.json")
+            store.save("mission-a", phase="sending", pending_prompt="old prompt", turn=9)
+            store.save("mission-b", phase="ready", turn=0)
+            data = store.load("mission-b")
+            self.assertEqual(data["turn"], 0)
+            self.assertNotIn("pending_prompt", data)
+
     def test_save_replaces_complete_json_atomically(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "state.json"
