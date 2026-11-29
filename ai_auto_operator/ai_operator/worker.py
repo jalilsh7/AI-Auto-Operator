@@ -382,29 +382,19 @@ class OperatorWorker(threading.Thread):
         if not changed:
             return False, "صفحه جدید آماده نشد."
 
-        self.log("گفت‌وگوی جدید باز شد؛ منتظر پایان خلاصه‌سازی خودکار می‌مانم.")
-        last_summary = ""
-        stable_polls = 0
+        self.log("گفت‌وگوی جدید باز شد؛ منتظر آماده‌شدن صفحه و پایان هر تولید خودکار می‌مانم.")
         while not self._stop_event.is_set():
             kind, msg = self._detect_blocker(page)
             if kind:
                 return False, msg
-            _, summary = self._assistant_messages(page)
-            summary = summary.strip()
-            generating = self._is_generating(page)
-            ready = self._is_ready_for_input(page)
-            if summary and summary != old_text and not generating and ready:
-                if summary == last_summary:
-                    stable_polls += 1
-                else:
-                    last_summary = summary
-                    stable_polls = 1
-                if stable_polls >= 2:
+            if self._find_composer(page) is not None and self._is_ready_for_input(page):
+                _, summary = self._assistant_messages(page)
+                if summary.strip():
                     self._save_state(context_transfer="verified", conversation_url=page.url, last_answer=summary[-12000:])
-                    self.log("خلاصه انتقال‌یافته آماده است؛ چرخه با «ادامه بده» از سر گرفته می‌شود.")
-                    return True, "خلاصه انتقال‌یافته آماده است."
-            else:
-                stable_polls = 0
+                else:
+                    self._save_state(context_transfer="page_ready", conversation_url=page.url)
+                self.log("صفحه جدید آماده دریافت پیام است؛ «ادامه بده» ارسال می‌شود.")
+                return True, "صفحه جدید آماده است."
             time.sleep(2)
         return False, "توقف دستی هنگام انتقال."
 
