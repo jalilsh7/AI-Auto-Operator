@@ -137,17 +137,11 @@ class App:
         if not mission:
             messagebox.showwarning("دستور لازم است", "متن مأموریت را وارد کن.")
             return
-        max_turns = 1000000
-        interval = 0
         self.write_log("=" * 50)
         self.write_log(f"شروع اجرای جدید | Python={__import__('sys').version.split()[0]} | OS={__import__('platform').platform()}")
-        self.write_log(f"تنظیمات: max_turns={max_turns}, interval_seconds={interval}, resume={self.resume_var.get()}")
         self.write_log(f"نشانی مکالمه: {chat_url}")
         self.worker = OperatorWorker(
             mission=mission,
-            done_phrase="",
-            max_turns=max_turns,
-            interval_seconds=interval,
             logger=self.write_log,
             resume=self.resume_var.get(),
             conversation_url=chat_url,
