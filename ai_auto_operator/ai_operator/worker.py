@@ -253,17 +253,9 @@ class OperatorWorker(threading.Thread):
                         return True
             except Exception:
                 pass
-        try:
-            buttons = page.get_by_role("button")
-            for i in range(buttons.count()):
-                b = buttons.nth(i)
-                if b.is_visible():
-                    label = ((b.get_attribute("aria-label") or "") + " " +
-                             (b.inner_text(timeout=500) or "")).lower()
-                    if "stop generating" in label or "توقف تولید" in label:
-                        return True
-        except Exception:
-            pass
+        # Avoid broad text matching across every button: unrelated or stale
+        # controls can contain "Stop". Only the dedicated stop-generation
+        # control above is treated as an active generation signal.
         return False
 
     def _send(self, page, text):
@@ -455,10 +447,10 @@ class OperatorWorker(threading.Thread):
                 # active generation signal. The signal cannot establish that a
                 # new answer exists by itself.
                 elif (not generating and stable_since and idle_since
-                      and now - stable_since >= 25 and now - idle_since >= 25):
+                      and now - stable_since >= 6 and now - idle_since >= 6):
                     return {
                         "status": "completed",
-                        "message": "پاسخ جدید دریافت شد و متن و وضعیت تولید برای ۲۵ ثانیه پایدار مانده‌اند.",
+                        "message": "پاسخ جدید دریافت شد؛ متن برای ۶ ثانیه ثابت بوده و نشانگر تولید غیرفعال است.",
                         "text": display_text,
                     }
 
