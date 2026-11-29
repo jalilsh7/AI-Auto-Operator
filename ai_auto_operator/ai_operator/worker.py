@@ -414,16 +414,24 @@ class OperatorWorker(threading.Thread):
                     time.sleep(1)
                 self.browser_manager.close()
         except Exception as exc:
-            try:
-                self._transition(Phase.ERROR)
-            except Exception:
-                pass
-            self.log(f"خطای اجرایی: {exc}")
-            self.log("جزئیات فنی خطا:\\n" + traceback.format_exc())
-            try:
-                self._save_state(status="error", phase=Phase.ERROR.value, error=str(exc))
-            except Exception as state_exc:
-                self.log(f"ذخیره وضعیت خطا ناموفق بود: {state_exc}")
+            if self._stop_event.is_set():
+                try:
+                    self._transition(Phase.STOPPED)
+                    self._save_state(status="paused", error="")
+                except Exception as state_exc:
+                    self.log(f"ذخیره وضعیت توقف ناموفق بود: {state_exc}")
+                self.log("برنامه به درخواست کاربر متوقف شد.")
+            else:
+                try:
+                    self._transition(Phase.ERROR)
+                except Exception:
+                    pass
+                self.log(f"خطای اجرایی: {exc}")
+                self.log("جزئیات فنی خطا:\\n" + traceback.format_exc())
+                try:
+                    self._save_state(status="error", phase=Phase.ERROR.value, error=str(exc))
+                except Exception as state_exc:
+                    self.log(f"ذخیره وضعیت خطا ناموفق بود: {state_exc}")
         finally:
             if self.browser_manager:
                 self.browser_manager.close()
