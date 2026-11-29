@@ -33,9 +33,12 @@ class App:
             "وضعیت کار و کارهای باقی‌مانده را ثبت کن. چیزی را که انجام نداده‌ای تمام‌شده اعلام نکن.")
 
         ttk.Label(main, text="لینک گفت‌وگوی ChatGPT:").pack(anchor="w", pady=(2, 0))
-        self.chat_url = ttk.Entry(main)
-        self.chat_url.pack(fill="x", pady=(3, 8))
+        url_row = ttk.Frame(main)
+        url_row.pack(fill="x", pady=(3, 8))
+        self.chat_url = ttk.Entry(url_row)
+        self.chat_url.pack(side="left", fill="x", expand=True)
         self.chat_url.insert(0, "https://chatgpt.com/")
+        ttk.Button(url_row, text="چسباندن لینک", command=self.paste_chat_url).pack(side="left", padx=(8, 0))
 
         row = ttk.Frame(main)
         row.pack(fill="x", pady=4)
@@ -76,6 +79,17 @@ class App:
 
         self.root.after(300, self._poll_logs)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
+
+    def paste_chat_url(self):
+        try:
+            value = self.root.clipboard_get().strip()
+            if not value:
+                raise ValueError("clipboard is empty")
+            self.chat_url.delete(0, "end")
+            self.chat_url.insert(0, value)
+            self.write_log("لینک از کلیپ‌بورد وارد شد.")
+        except Exception:
+            messagebox.showwarning("کلیپ‌بورد خالی است", "ابتدا لینک را کپی کن و دوباره روی «چسباندن لینک» بزن.")
 
     def write_log(self, msg):
         self.log_queue.put(msg)
