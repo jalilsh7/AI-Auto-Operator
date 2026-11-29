@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ai_auto_operator"))
 
-from ai_operator.models import PageObservation
+from ai_operator.models import PageObservation, Phase, RunStateMachine, InvalidTransition
 from ai_operator.state import StateStore
 
 
@@ -42,6 +42,23 @@ class StateStoreTests(unittest.TestCase):
             path.write_text("{broken", encoding="utf-8")
             self.assertIsNone(StateStore(path).load())
             self.assertTrue(path.with_suffix(".json.corrupt").exists())
+
+
+class StateMachineTests(unittest.TestCase):
+    def test_normal_send_lifecycle(self):
+        machine = RunStateMachine()
+        machine.transition(Phase.WAITING_FOR_PAGE)
+        machine.transition(Phase.INSPECTING)
+        machine.transition(Phase.READY_TO_SEND)
+        machine.transition(Phase.SENDING)
+        machine.transition(Phase.WAITING_FOR_RESPONSE)
+        machine.transition(Phase.READY_TO_SEND)
+        self.assertEqual(machine.current, Phase.READY_TO_SEND)
+
+    def test_invalid_transition_is_rejected(self):
+        machine = RunStateMachine()
+        with self.assertRaises(InvalidTransition):
+            machine.transition(Phase.SENDING)
 
 
 class PageObservationTests(unittest.TestCase):
