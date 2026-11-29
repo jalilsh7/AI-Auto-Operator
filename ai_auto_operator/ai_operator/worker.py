@@ -57,6 +57,11 @@ class OperatorWorker(threading.Thread):
         self.log(f"وضعیت اپراتور: {current.value}")
         return current
 
+    def _mark_stopped(self):
+        if self.state_machine.current != Phase.STOPPED:
+            self._transition(Phase.STOPPED)
+        self._save_state(status="paused")
+
     def _load_state(self):
         return self.state_store.load(self.mission_hash)
 
@@ -257,12 +262,14 @@ class OperatorWorker(threading.Thread):
                         pass
                     time.sleep(1)
                 if self._stop_event.is_set():
+                    self._mark_stopped()
                     return
                 if self._find_composer(page) is None:
                     self.log("کادر پیام آماده نیست؛ تا آماده‌شدن آن منتظر می‌مانم.")
                     while not self._stop_event.is_set() and self._find_composer(page) is None:
                         time.sleep(1)
                 if self._stop_event.is_set():
+                    self._mark_stopped()
                     return
                 self._transition(Phase.INSPECTING)
                 self.log("صفحه به‌صورت خودکار آماده تشخیص داده شد؛ اجرای مأموریت آغاز می‌شود.")
@@ -273,6 +280,7 @@ class OperatorWorker(threading.Thread):
                     self._save_state(status="paused", error=message)
                     while not self._stop_event.is_set():
                         time.sleep(1)
+                    self._mark_stopped()
                     self.browser_manager.close()
                     return
 
@@ -426,12 +434,12 @@ class OperatorWorker(threading.Thread):
                     self._save_state(
                         turn=turn, conversation_url=page.url, status="running",
                         phase=Phase.WAITING_FOR_RESPONSE.value, send_status=SendStatus.SENT.value,
-                        pending_prompt="ادامه بده", last_answer=answer[-12000:],
+                        pending_prompt="ادامه بده", last_answer=answer[-12000:], last_answer_hash=self._answer_hash(answer),
                     )
                     result = self._wait_until_idle(page, count, previous_text)
 
                 if self._stop_event.is_set():
-                    self._transition(Phase.STOPPED)
+                    self._mark_stopped()
                     self._save_state(status="paused", turn=turn, conversation_url=page.url)
                     self.log("توقف دستی ثبت شد؛ وضعیت برای اجرای بعدی ذخیره شد.")
                 self.log("اپراتور در حالت پایش باقی می‌ماند؛ برای توقف از دکمه توقف استفاده کن.")
