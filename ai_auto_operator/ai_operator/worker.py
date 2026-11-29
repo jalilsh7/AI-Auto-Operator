@@ -334,7 +334,7 @@ class OperatorWorker(threading.Thread):
             if count > previous_count or (text and text != previous_text):
                 saw_new = True
 
-            if saw_new and text:
+            if text and (saw_new or previous_count == 0):
                 if text != last_text:
                     last_text = text
                     stable_since = time.time()
@@ -426,8 +426,11 @@ class OperatorWorker(threading.Thread):
                 resume_result = None
                 if prior and prior.get("conversation_url") == page.url and prior.get("status") in ("running", "paused"):
                     self.log(f"وضعیت قبلی پیدا شد؛ مرحله ثبت‌شده: {turn}. ادامه از همین مکالمه.")
-                    if prior.get("status") == "running":
-                        self.log("اجرای قبلی نیمه‌تمام بوده؛ فقط وجود پاسخ را بررسی می‌کنم، نه تطبیق متن آن با وضعیت ذخیره‌شده.")
+                    # A paused run is also a resumable run. Never infer that its
+                    # last turn completed merely because the saved status is paused.
+                    self.log("بازیابی وضعیت قبلی؛ پاسخ واقعی صفحه بررسی می‌شود.")
+                    if prior.get("status") in ("running", "paused"):
+                        self.log("اجرای قبلی نیمه‌تمام یا متوقف‌شده بوده؛ فقط وجود پاسخ واقعی را بررسی می‌کنم.")
                         count, current_text = self._assistant_messages(page)
                         if current_text:
                             if self._is_generating(page):
@@ -480,8 +483,14 @@ class OperatorWorker(threading.Thread):
                 elif resume_result is not None:
                     result = resume_result
                 else:
-                    result = {"status": "completed", "text": prior.get("last_answer", ""),
-                              "message": "ادامه وضعیت ذخیره‌شده"}
+                    # An empty/missing saved answer is not a completed turn.
+                    saved_answer = (prior.get("last_answer") or "").strip() if prior else ""
+                    if saved_answer:
+                        result = {"status": "completed", "text": saved_answer,
+                                  "message": "پاسخ ذخیره‌شده بازیابی شد"}
+                    else:
+                        result = {"status": "unreadable", "text": "",
+                                  "message": "پاسخ مرحله قبلی قابل خواندن نیست؛ مرحله تکمیل‌شده محسوب نمی‌شود."}
 
                 while not self._stop_event.is_set():
                     if result["status"] == "context_full":
