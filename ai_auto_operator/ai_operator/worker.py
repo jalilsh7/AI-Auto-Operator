@@ -389,6 +389,7 @@ class OperatorWorker(threading.Thread):
         saw_generation = bool(allow_existing)
         last_text = ""
         stable_since = None
+        idle_since = None
         last_diagnostic = 0
         last_live_text = None
         last_live_emit = 0
@@ -401,14 +402,19 @@ class OperatorWorker(threading.Thread):
                 return {"status": kind, "message": message, "text": ""}
 
             generating = self._is_generating(page)
+            now = time.time()
             if generating:
                 saw_generation = True
+                # Any visible generation signal resets the idle timer. Text may
+                # pause for a while during long reasoning/tool activity.
+                idle_since = None
+            elif idle_since is None:
+                idle_since = now
 
             count, assistant_text = self._assistant_messages(page)
             live_text = self._live_answer_text(page)
             display_text = assistant_text or live_text
 
-            now = time.time()
             if live_text and live_text != last_live_text and now - last_live_emit >= 0.35:
                 self.log("__LIVE_TEXT__" + live_text)
                 last_live_text = live_text
@@ -419,15 +425,13 @@ class OperatorWorker(threading.Thread):
                     self.log(
                         f"وضعیت تشخیصی | generating={generating} | "
                         f"assistant_messages={count} | assistant_chars={len(assistant_text)} | "
-                        f"live_chars={len(live_text)} | generation_seen={saw_generation}"
+                        f"live_chars={len(live_text)} | generation_seen={saw_generation} | "
+                        f"idle_seconds={int(now - idle_since) if idle_since else 0}"
                     )
                 except Exception:
                     pass
                 last_diagnostic = now
 
-            # A response is complete only after generation was actually observed
-            # (or a known, different answer was recovered on resume), and the
-            # rendered response remains unchanged with generation stopped.
             changed_from_previous = bool(display_text) and (
                 display_text != previous_text if previous_text else bool(assistant_text or live_text)
             )
@@ -435,10 +439,14 @@ class OperatorWorker(threading.Thread):
                 if display_text != last_text:
                     last_text = display_text
                     stable_since = now
-                elif not generating and stable_since and now - stable_since >= 15:
+                # Completion requires BOTH an unchanged answer and a continuous
+                # 25-second period with no generation indicator. A temporary
+                # disappearance of the Stop button can no longer finish a turn.
+                elif (not generating and stable_since and idle_since
+                      and now - stable_since >= 25 and now - idle_since >= 25):
                     return {
                         "status": "completed",
-                        "message": "تولید پاسخ متوقف شده و متن برای ۱۵ ثانیه ثابت مانده است.",
+                        "message": "تولید پاسخ متوقف شده و متن و وضعیت تولید برای ۲۵ ثانیه پایدار مانده‌اند.",
                         "text": display_text,
                     }
             else:
