@@ -372,16 +372,14 @@ class OperatorWorker(threading.Thread):
 
     def _wait_until_idle(self, page, previous_count, previous_text="", timeout=900, allow_existing=False):
         """
-        Wait for a real generation cycle to finish. Do not inspect answer meaning:
-        only observe generation state and whether the rendered response stops changing.
+        Poll the latest assistant message every two seconds.
+        A new assistant turn is identified by message-count growth OR changed
+        assistant text. Completion is based only on assistant-authored text,
+        not the live transcript fallback (which may include the user's prompt).
         """
         self.log("__LIVE_CLEAR__")
-        self.log("منتظر پایان تولید پاسخ ChatGPT هستم...")
+        self.log("هر ۲ ثانیه وضعیت پاسخ ChatGPT بررسی می‌شود...")
         deadline = time.time() + timeout
-        # A visible Stop button alone is not proof that a NEW answer started.
-        # Require the assistant text to differ from the snapshot taken before send.
-        saw_generation = False
-        new_answer_seen = False
         wait_started_at = time.time()
         last_text = ""
         stable_since = None
@@ -389,6 +387,7 @@ class OperatorWorker(threading.Thread):
         last_diagnostic = 0
         last_live_text = None
         last_live_emit = 0
+        new_answer_seen = False
 
         while time.time() < deadline and not self._stop_event.is_set():
             if self._is_context_full(page):
@@ -397,79 +396,73 @@ class OperatorWorker(threading.Thread):
             if kind:
                 return {"status": kind, "message": message, "text": ""}
 
-            generating = self._is_generating(page)
             now = time.time()
-
+            generating = self._is_generating(page)
             count, assistant_text = self._assistant_messages(page)
+            assistant_text = (assistant_text or "").strip()
             live_text = self._live_answer_text(page)
-            display_text = assistant_text or live_text
 
-            # Only a changed assistant response proves that ChatGPT has begun
-            # answering this turn. A stale/false-positive Stop button must not
-            # keep the worker waiting forever or mark an old answer as new.
-            if display_text and (not previous_text or display_text.strip() != previous_text.strip()):
+            # Count growth catches a newly-added assistant bubble even when
+            # its text happens to match the previous answer. Text comparison
+            # catches streaming edits within an existing assistant node.
+            count_advanced = count > int(previous_count or 0)
+            text_changed = bool(assistant_text) and (
+                not previous_text or assistant_text != previous_text.strip()
+            )
+            if assistant_text and (count_advanced or text_changed or allow_existing):
                 new_answer_seen = True
-                saw_generation = True
-
-            if generating and new_answer_seen:
-                # A real generation signal after new answer content appears
-                # blocks completion while the response is still being written.
-                idle_since = None
-            elif not generating and idle_since is None:
-                idle_since = now
 
             if live_text and live_text != last_live_text and now - last_live_emit >= 0.35:
                 self.log("__LIVE_TEXT__" + live_text)
                 last_live_text = live_text
                 last_live_emit = now
 
-            if now - last_diagnostic >= 30:
-                try:
-                    self.log(
-                        f"وضعیت تشخیصی | generating={generating} | "
-                        f"assistant_messages={count} | assistant_chars={len(assistant_text)} | "
-                        f"live_chars={len(live_text)} | new_answer_seen={new_answer_seen} | "
-                        f"generation_seen={saw_generation} | "
-                        f"idle_seconds={int(now - idle_since) if idle_since else 0}"
-                    )
-                except Exception:
-                    pass
-                last_diagnostic = now
-
-            changed_from_previous = bool(display_text) and (
-                display_text != previous_text if previous_text else bool(assistant_text or live_text)
-            )
-            if new_answer_seen and changed_from_previous and display_text:
-                if display_text != last_text:
-                    last_text = display_text
+            if assistant_text and new_answer_seen:
+                if assistant_text != last_text:
+                    last_text = assistant_text
                     stable_since = now
-                # Completion requires a changed answer, stable text, and no
-                # active generation signal. The signal cannot establish that a
-                # new answer exists by itself.
-                elif (not generating and stable_since and idle_since
-                      and now - stable_since >= 6 and now - idle_since >= 6):
+                if generating:
+                    idle_since = None
+                elif idle_since is None:
+                    idle_since = now
+
+                # The answer is complete when the assistant bubble is new,
+                # its text has stopped changing, and ChatGPT's dedicated
+                # generation control is no longer active.
+                if (not generating and stable_since is not None and idle_since is not None
+                        and now - stable_since >= 8 and now - idle_since >= 8):
                     return {
                         "status": "completed",
-                        "message": "پاسخ جدید دریافت شد؛ متن برای ۶ ثانیه ثابت بوده و نشانگر تولید غیرفعال است.",
-                        "text": display_text,
+                        "message": "پیام جدید دستیار شناسایی شد؛ متن ۸ ثانیه ثابت و تولید غیرفعال است.",
+                        "text": assistant_text,
                     }
+            else:
+                if generating:
+                    idle_since = None
+                elif idle_since is None:
+                    idle_since = now
 
-            # If the composer cleared but no new assistant text ever appears,
-            # do not wait the full 15-minute timeout on a stale Stop indicator.
-            if not new_answer_seen and now - wait_started_at >= 120:
+            if now - last_diagnostic >= 15:
+                self.log(
+                    f"وضعیت تشخیصی | generating={generating} | assistant_messages={count} | "
+                    f"assistant_chars={len(assistant_text)} | live_chars={len(live_text)} | "
+                    f"count_advanced={count_advanced} | text_changed={text_changed} | "
+                    f"new_answer_seen={new_answer_seen} | "
+                    f"stable_seconds={int(now - stable_since) if stable_since else 0}"
+                )
+                last_diagnostic = now
+
+            if not new_answer_seen and now - wait_started_at >= 180:
                 return {
                     "status": "no_response",
-                    "message": "ارسال پیام انجام شد، اما تا ۱۲۰ ثانیه پاسخ جدیدی از دستیار ظاهر نشد؛ وضعیت تولید به‌تنهایی معتبر نیست. برای جلوگیری از ارسال تکراری، اجرا متوقف شد.",
+                    "message": "در ۱۸۰ ثانیه اخیر پیام جدیدی از دستیار شناسایی نشد؛ برای جلوگیری از ارسال تکراری، اجرا متوقف شد.",
                     "text": "",
                 }
 
-            # If a new answer appeared but the UI keeps claiming generation
-            # long after its text stopped changing, stop safely for inspection.
-            if (new_answer_seen and generating and stable_since
-                    and now - stable_since >= 180):
+            if new_answer_seen and generating and stable_since is not None and now - stable_since >= 240:
                 return {
                     "status": "generation_stuck",
-                    "message": "متن پاسخ جدید ۱۸۰ ثانیه تغییری نکرده، اما نشانگر تولید همچنان فعال است؛ اجرا برای بررسی متوقف شد.",
+                    "message": "متن پاسخ ۲۴۰ ثانیه ثابت مانده اما کنترل تولید هنوز فعال است؛ اجرا برای بررسی متوقف شد.",
                     "text": "",
                 }
 
@@ -479,7 +472,7 @@ class OperatorWorker(threading.Thread):
             return {"status": "stopped", "message": "توقف دستی", "text": ""}
         return {
             "status": "timeout",
-            "message": "پایان پاسخ قابل تأیید نشد؛ برای جلوگیری از ارسال ادامه وسط پاسخ، اجرا متوقف شد.",
+            "message": "پایان پاسخ قابل تأیید نشد؛ اجرا متوقف شد.",
             "text": "",
         }
 
