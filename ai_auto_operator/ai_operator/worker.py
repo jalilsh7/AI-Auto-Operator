@@ -21,7 +21,7 @@ NETWORK_PATTERNS = [
     "اتصال قطع", "مشکلی پیش آمد",
 ]
 AUTH_PATTERNS = [
-    "log in", "sign in", "ورود به حساب", "وارد شوید",
+    "session expired", "your session has expired", "نشست شما منقضی",
 ]
 HUMAN_CHECK_PATTERNS = [
     "verify you are human", "captcha", "security check",
@@ -89,7 +89,7 @@ class OperatorWorker(threading.Thread):
             return "human_check", "تأیید امنیتی/CAPTCHA دیده شد؛ اقدام دستی لازم است."
         if any(p in text for p in RATE_LIMIT_PATTERNS):
             return "rate_limit", "احتمالاً محدودیت مصرف یا سقف پیام حساب فعال شده؛ بعداً دستی بررسی کن."
-        if "login" in url or "auth.openai.com" in url or any(p in text for p in AUTH_PATTERNS):
+        if any(part in url for part in ("/auth/", "/login", "auth.openai.com")) or any(p in text for p in AUTH_PATTERNS):
             return "login", "نشست ورود معتبر نیست؛ در مرورگر وارد حساب شو."
         if any(p in text for p in NETWORK_PATTERNS):
             return "network", "پیام خطای شبکه یا خطای موقت صفحه شناسایی شد."
@@ -311,16 +311,34 @@ class OperatorWorker(threading.Thread):
                 page = context.pages[0] if context.pages else context.new_page()
                 page.goto("https://chatgpt.com/", wait_until="domcontentloaded", timeout=60000)
                 self._page = page
-                self.log("وارد حساب شو و مکالمه موردنظر را باز کن؛ ۳۰ ثانیه فرصت آماده‌سازی داری.")
-                for _ in range(30):
-                    if self._stop_event.is_set():
-                        context.close()
-                        return
-                    time.sleep(1)
-
+                self.log("اگر وارد حساب نیستی، همین پنجره Chrome را دستی وارد حساب کن. تا ۱۰ دقیقه منتظر می‌مانم.")
+                ready = False
+                login_deadline = time.time() + 600
+                while time.time() < login_deadline and not self._stop_event.is_set():
+                    try:
+                        if self._find_composer(page) is not None and not any(part in page.url.lower() for part in ("/auth/", "/login", "auth.openai.com")):
+                            ready = True
+                            break
+                    except Exception:
+                        pass
+                    time.sleep(2)
+                if self._stop_event.is_set():
+                    context.close()
+                    return
+                if not ready:
+                    self.log("ورود یا کادر پیام در مهلت ۱۰ دقیقه تأیید نشد؛ مرورگر را باز نگه می‌دارم و اجرا متوقف شد.")
+                    self._save_state(status="paused", error="Login not confirmed")
+                    while not self._stop_event.is_set():
+                        time.sleep(1)
+                    context.close()
+                    return
+                self.log("صفحه ChatGPT آماده شد؛ مأموریت اجرا می‌شود.")
                 kind, message = self._detect_blocker(page)
-                if kind:
+                if kind and kind != "login":
                     self.log(message)
+                    self._save_state(status="paused", error=message)
+                    while not self._stop_event.is_set():
+                        time.sleep(1)
                     context.close()
                     return
 
