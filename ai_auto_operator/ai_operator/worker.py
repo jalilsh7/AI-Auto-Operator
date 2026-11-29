@@ -35,6 +35,22 @@ class OperatorWorker(threading.Thread):
     def log(self, text):
         self.logger(text)
 
+    def _answer_hash(self, text):
+        return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
+
+    def _answer_matches_saved(self, current, saved, saved_hash=""):
+        current = (current or "").strip()
+        saved = (saved or "").strip()
+        if not current or not saved:
+            return False
+        if saved_hash:
+            return self._answer_hash(current) == saved_hash
+        if current == saved:
+            return True
+        # Backward compatibility with older state files that stored only
+        # the last 12,000 characters of long answers.
+        return len(saved) >= 12000 and current.endswith(saved)
+
     def _transition(self, target):
         current = self.state_machine.transition(target)
         self._save_state(runtime_state=current.value)
@@ -111,7 +127,7 @@ class OperatorWorker(threading.Thread):
                     turn=next_turn, status="running", conversation_url=page.url,
                     context_transfer="verified", phase=SendStatus.PREPARED.value,
                     send_status=SendStatus.PREPARED.value, pending_prompt="ادامه بده",
-                    last_answer="",
+                    last_answer="", last_answer_hash="",
                 )
                 self._save_state(phase=SendStatus.SENDING.value, send_status=SendStatus.SENDING.value)
                 self._send(page, "ادامه بده")
@@ -274,12 +290,13 @@ class OperatorWorker(threading.Thread):
                     ):
                         pending = prior.get("pending_prompt") or "ادامه بده"
                         _, latest_user = self._user_message_snapshot(page)
+                        saved_previous = (prior.get("last_answer") or "").strip()
+                        saved_hash = prior.get("last_answer_hash") or ""
+                        baseline = current_text if self._answer_matches_saved(current_text, saved_previous, saved_hash) else saved_previous
                         if " ".join(latest_user.split()) == " ".join(pending.split()):
                             self.log("پیام در مکالمه ثبت شده؛ از ارسال مجدد جلوگیری و منتظر پاسخ می‌مانم.")
                             self._save_state(phase=Phase.WAITING_FOR_RESPONSE.value, send_status=SendStatus.SENT.value)
-                            resume_result = self._wait_until_idle(
-                                page, count, (prior.get("last_answer") or "").strip()
-                            )
+                            resume_result = self._wait_until_idle(page, count, baseline)
                         else:
                             resume_result = {
                                 "status": "unreadable", "text": "",
@@ -298,17 +315,16 @@ class OperatorWorker(threading.Thread):
                         self.log("اجرای قبلی هنگام انتظار برای پاسخ متوقف شده؛ متن واقعی مکالمه بررسی می‌شود.")
                         generating_now = self._is_generating(page)
                         saved_previous = (prior.get("last_answer") or "").strip()
-                        recoverable_answer = bool(current_text.strip() and current_text.strip() != saved_previous)
+                        saved_hash = prior.get("last_answer_hash") or ""
+                        same_as_saved = self._answer_matches_saved(current_text, saved_previous, saved_hash)
+                        recoverable_answer = bool(current_text.strip() and not same_as_saved)
+                        baseline = current_text if same_as_saved else saved_previous
                         if generating_now:
                             self.log("ChatGPT هنوز در حال تولید پاسخ است؛ فقط منتظر پایان تولید می‌مانم.")
-                            resume_result = self._wait_until_idle(
-                                page, max(0, count - 1) if current_text else count, "",
-                            )
+                            resume_result = self._wait_until_idle(page, count, baseline, allow_existing=same_as_saved)
                         elif recoverable_answer:
                             self.log("پاسخ جدید نسبت به وضعیت ذخیره‌شده پیدا شد؛ ثابت‌ماندن آن را بررسی می‌کنم.")
-                            resume_result = self._wait_until_idle(
-                                page, max(0, count - 1), saved_previous, allow_existing=True
-                            )
+                            resume_result = self._wait_until_idle(page, count, baseline, allow_existing=True)
                         else:
                             resume_result = {
                                 "status": "unreadable", "text": "",
@@ -319,7 +335,7 @@ class OperatorWorker(threading.Thread):
                 else:
                     turn = 0
                     self._save_state(turn=0, conversation_url=page.url, status="ready",
-                                     phase="ready", mission_preview=self.mission[:300], last_answer="")
+                                     phase="ready", mission_preview=self.mission[:300], last_answer="", last_answer_hash="")
                 if turn == 0:
                     count, previous_text = self._assistant_messages(page)
                     if self._is_context_full(page):
@@ -336,14 +352,14 @@ class OperatorWorker(threading.Thread):
                         self._save_state(
                             turn=1, conversation_url=page.url, status="running",
                             phase=SendStatus.PREPARED.value, send_status=SendStatus.PREPARED.value,
-                            pending_prompt=initial, last_answer="",
+                            pending_prompt=initial, last_answer="", last_answer_hash="",
                         )
                         self._save_state(phase=SendStatus.SENDING.value, send_status=SendStatus.SENDING.value)
                         self._send(page, initial)
                         self._save_state(
                             turn=1, conversation_url=page.url, status="running",
                             phase=Phase.WAITING_FOR_RESPONSE.value, send_status=SendStatus.SENT.value,
-                            pending_prompt=initial, last_answer="",
+                            pending_prompt=initial, last_answer="", last_answer_hash="",
                         )
                         result = self._wait_until_idle(page, count, previous_text)
                         turn = 1
@@ -374,9 +390,11 @@ class OperatorWorker(threading.Thread):
                         continue
                     if result["status"] == "network":
                         if self._retry_network(page):
-                            count, _ = self._assistant_messages(page)
+                            count, current_text = self._assistant_messages(page)
                             saved = self._load_state() or {}
-                            previous_text = (saved.get("last_answer") or "").strip()
+                            saved_previous = (saved.get("last_answer") or "").strip()
+                            saved_hash = saved.get("last_answer_hash") or ""
+                            previous_text = current_text if self._answer_matches_saved(current_text, saved_previous, saved_hash) else saved_previous
                             result = self._wait_until_idle(page, count, previous_text)
                             continue
                         self._transition(Phase.BLOCKED)
@@ -390,7 +408,7 @@ class OperatorWorker(threading.Thread):
 
                     answer = result["text"]
                     self._save_state(turn=turn, conversation_url=page.url, status="paused",
-                                     phase="between_turns", last_answer=answer[-12000:])
+                                     phase="between_turns", last_answer=answer[-12000:], last_answer_hash=self._answer_hash(answer))
                     self.log(f"مرحله {turn} تمام شد.")
                     if self._stop_event.is_set():
                         break
@@ -400,7 +418,7 @@ class OperatorWorker(threading.Thread):
                     self._save_state(
                         turn=next_turn, conversation_url=page.url, status="running",
                         phase=SendStatus.PREPARED.value, send_status=SendStatus.PREPARED.value,
-                        pending_prompt="ادامه بده", last_answer=answer[-12000:],
+                        pending_prompt="ادامه بده", last_answer=answer[-12000:], last_answer_hash=self._answer_hash(answer),
                     )
                     self._save_state(phase=SendStatus.SENDING.value, send_status=SendStatus.SENDING.value)
                     self._send(page, "ادامه بده")
