@@ -103,7 +103,7 @@ class OperatorWorker(threading.Thread):
     def _is_context_full(self, page):
         return self.chat.is_context_full(page)
 
-    def _handle_context_full(self, page):
+    def _handle_context_full(self, page, turn):
         old_url = page.url
         if not self._is_context_full(page):
             return False, "عبارت Context window full پیدا نشد."
@@ -115,15 +115,26 @@ class OperatorWorker(threading.Thread):
             if observation.blocker:
                 _, message = self._detect_blocker(page)
                 return False, message or observation.blocker
-            left_old_conversation = page.url != old_url or not observation.context_full
-            if left_old_conversation and observation.ready_for_input:
+            # A different conversation URL is required; disappearance of the
+            # banner alone is not evidence that rollover succeeded.
+            if page.url != old_url and observation.ready_for_input:
+                next_turn = turn + 1
                 self._save_state(
-                    context_transfer="verified",
-                    conversation_url=page.url,
-                    phase=Phase.READY_TO_SEND.value,
+                    turn=next_turn, status="running", conversation_url=page.url,
+                    context_transfer="verified", phase=SendStatus.PREPARED.value,
+                    send_status=SendStatus.PREPARED.value, pending_prompt="ادامه بده",
+                    last_answer="",
                 )
-                self.log("گفت‌وگوی جدید آماده است؛ پیام ادامه ارسال خواهد شد.")
-                return True, "صفحه جدید آماده است."
+                self._save_state(phase=SendStatus.SENDING.value, send_status=SendStatus.SENDING.value)
+                self._send(page, "ادامه بده")
+                self._save_state(
+                    turn=next_turn, status="running", conversation_url=page.url,
+                    context_transfer="verified", phase=Phase.WAITING_FOR_RESPONSE.value,
+                    send_status=SendStatus.SENT.value, pending_prompt="ادامه بده",
+                    last_answer="",
+                )
+                self.log("صفحه جدید آماده شد و «ادامه بده» با موفقیت ارسال شد.")
+                return True, "انتقال انجام شد و ادامه ارسال شد."
             time.sleep(2)
         return False, "توقف دستی هنگام انتقال."
 
@@ -259,11 +270,15 @@ class OperatorWorker(threading.Thread):
                     phase = prior.get("phase", "unknown")
                     self.log(f"وضعیت قبلی پیدا شد؛ مرحله ثبت‌شده: {turn} | فاز={phase}.")
                     count, current_text = self._assistant_messages(page)
-                    if phase in (SendStatus.PREPARED.value, SendStatus.SENDING.value):
+                    if phase in (
+                        SendStatus.PREPARED.value,
+                        SendStatus.SENDING.value,
+                        Phase.WAITING_FOR_RESPONSE.value,
+                    ):
                         pending = prior.get("pending_prompt") or "ادامه بده"
                         _, latest_user = self._user_message_snapshot(page)
                         if " ".join(latest_user.split()) == " ".join(pending.split()):
-                            self.log("ارسال قبلی در مکالمه ثبت شده؛ از ارسال مجدد جلوگیری و منتظر پاسخ می‌مانم.")
+                            self.log("پیام در مکالمه ثبت شده؛ از ارسال مجدد جلوگیری و منتظر پاسخ می‌مانم.")
                             self._save_state(phase=Phase.WAITING_FOR_RESPONSE.value, send_status=SendStatus.SENT.value)
                             resume_result = self._wait_until_idle(
                                 page, count, (prior.get("last_answer") or "").strip()
@@ -349,13 +364,14 @@ class OperatorWorker(threading.Thread):
 
                 while not self._stop_event.is_set():
                     if result["status"] == "context_full":
-                        ok, detail = self._handle_context_full(page)
+                        ok, detail = self._handle_context_full(page, turn)
                         if not ok:
                             self.log(detail)
                             self._save_state(status="paused", context_transfer="failed", turn=turn, conversation_url=page.url)
                             break
-                        _, summary_text = self._assistant_messages(page)
-                        result = {"status": "completed", "text": summary_text, "message": detail}
+                        turn += 1
+                        count, previous_text = self._assistant_messages(page)
+                        result = self._wait_until_idle(page, count, previous_text)
                         continue
                     if result["status"] == "network":
                         if self._retry_network(page):
@@ -402,4 +418,10 @@ class OperatorWorker(threading.Thread):
         except Exception as exc:
             self.log(f"خطای اجرایی: {exc}")
             self.log("جزئیات فنی خطا:\\n" + traceback.format_exc())
-            self._save_state(status="error", error=str(exc))
+            try:
+                self._save_state(status="error", phase=Phase.ERROR.value, error=str(exc))
+            except Exception as state_exc:
+                self.log(f"ذخیره وضعیت خطا ناموفق بود: {state_exc}")
+        finally:
+            if self.browser_manager:
+                self.browser_manager.close()
