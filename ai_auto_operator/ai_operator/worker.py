@@ -123,34 +123,46 @@ class OperatorWorker(threading.Thread):
         return None
 
     def _assistant_messages(self, page):
-        # ChatGPT periodically changes message wrapper attributes. Prefer
-        # assistant-specific nodes, then inspect known turn/content wrappers.
-        selectors = [
-            '[data-message-author-role="assistant"]',
-            '[data-message-author-role="assistant" i]',
-            '[data-testid^="conversation-turn-"] [data-message-author-role]',
-            '[data-testid^="conversation-turn-"]',
-            '[data-testid*="conversation-turn"]',
-            'main article',
-        ]
-        for selector in selectors:
+        """Read only assistant-authored content; never treat the user's prompt as an answer."""
+        try:
+            data = page.evaluate("""() => {
+                const clean = value => (value || '').replace(/\\u00a0/g, ' ').trim();
+                const direct = [...document.querySelectorAll(
+                    '[data-message-author-role="assistant"], [data-message-author-role="assistant" i]'
+                )];
+                const messages = direct.map(node => clean(node.innerText || node.textContent)).filter(Boolean);
+                if (messages.length) return {count: messages.length, text: messages[messages.length - 1]};
+                const turns = [...document.querySelectorAll('[data-testid^="conversation-turn-"], [data-testid*="conversation-turn"]')];
+                const nested = [];
+                for (const turn of turns) {
+                    const node = turn.querySelector('[data-message-author-role="assistant"], [data-message-author-role="assistant" i]');
+                    if (node) {
+                        const value = clean(node.innerText || node.textContent);
+                        if (value) nested.push(value);
+                    }
+                }
+                return nested.length
+                    ? {count: nested.length, text: nested[nested.length - 1]}
+                    : {count: 0, text: ''};
+            }""")
+            if data and data.get("text"):
+                return int(data.get("count") or 1), data["text"]
+        except Exception as exc:
+            self.log(f"خواندن پیام دستیار از DOM ناموفق بود: {exc}")
+        # Strict fallbacks only. Generic main/article text is intentionally excluded.
+        for selector in ('[data-message-author-role="assistant"] .markdown',
+                         '[data-message-author-role="assistant"]',
+                         '[data-testid*="assistant"] .markdown'):
             try:
                 loc = page.locator(selector)
-                count = loc.count()
-                if count:
-                    for i in range(count - 1, -1, -1):
-                        item = loc.nth(i)
-                        text = item.inner_text(timeout=2500).strip()
-                        if text:
-                            # For turn wrappers, avoid returning a user turn.
-                            role = (item.get_attribute("data-message-author-role") or "").lower()
-                            if "assistant" in selector and role and role != "assistant":
-                                continue
-                            if selector.endswith('[data-message-author-role]') and role != "assistant":
-                                continue
-                            return count, text
+                for i in range(loc.count() - 1, -1, -1):
+                    item = loc.nth(i)
+                    if item.is_visible():
+                        value = item.inner_text(timeout=2000).strip()
+                        if value:
+                            return loc.count(), value
             except Exception:
-                pass
+                continue
         return 0, ""
 
     def _message_dom_diagnostics(self, page):
@@ -334,7 +346,10 @@ class OperatorWorker(threading.Thread):
             if count > previous_count or (text and text != previous_text):
                 saw_new = True
 
-            if text and (saw_new or previous_count == 0):
+            # On resume, an existing answer is eligible only when the caller
+            # explicitly supplies an empty baseline. Fresh turns still require change.
+            answer_is_eligible = bool(text) and (saw_new or (previous_count == 0 and not previous_text))
+            if answer_is_eligible:
                 if text != last_text:
                     last_text = text
                     stable_since = time.time()
@@ -424,49 +439,34 @@ class OperatorWorker(threading.Thread):
                     return
 
                 resume_result = None
-                if prior and prior.get("conversation_url") == page.url and prior.get("status") in ("running", "paused"):
-                    self.log(f"وضعیت قبلی پیدا شد؛ مرحله ثبت‌شده: {turn}. ادامه از همین مکالمه.")
-                    # A paused run is also a resumable run. Never infer that its
-                    # last turn completed merely because the saved status is paused.
-                    self.log("بازیابی وضعیت قبلی؛ پاسخ واقعی صفحه بررسی می‌شود.")
-                    if prior.get("status") in ("running", "paused"):
-                        self.log("اجرای قبلی نیمه‌تمام یا متوقف‌شده بوده؛ فقط وجود پاسخ واقعی را بررسی می‌کنم.")
-                        count, current_text = self._assistant_messages(page)
-                        if current_text:
-                            if self._is_generating(page):
-                                self.log("پاسخ هنوز در حال تولید است؛ منتظر پایان آن می‌مانم.")
-                                resume_result = self._wait_until_idle(page, max(0, count - 1), "")
-                                if resume_result.get("status") != "completed":
-                                    self.log(resume_result.get("message", "پاسخ هنوز آماده ادامه نیست."))
-                                else:
-                                    count, current_text = self._assistant_messages(page)
-                                    self._send(page, "ادامه بده؛ از آخرین نقطه ادامه بده و کارهای انجام‌شده را تکرار نکن.")
-                                    turn += 1
-                                    self._save_state(turn=turn, conversation_url=page.url, status="running",
-                                                     last_answer=current_text[-12000:])
-                                    resume_result = self._wait_until_idle(page, count, current_text)
-                            else:
-                                self.log("پاسخ قبلی وجود دارد؛ درخواست «ادامه بده» بدون بررسی محتوای پاسخ ارسال می‌شود.")
-                                self._send(page, "ادامه بده؛ از آخرین نقطه ادامه بده و کارهای انجام‌شده را تکرار نکن.")
-                                turn += 1
-                                self._save_state(turn=turn, conversation_url=page.url, status="running",
-                                                 last_answer=current_text[-12000:])
-                                resume_result = self._wait_until_idle(page, count, current_text)
+                same_run = bool(prior and prior.get("conversation_url") == page.url
+                                and prior.get("status") in ("running", "paused"))
+                if same_run:
+                    phase = prior.get("phase", "unknown")
+                    self.log(f"وضعیت قبلی پیدا شد؛ مرحله ثبت‌شده: {turn} | فاز={phase}.")
+                    count, current_text = self._assistant_messages(page)
+                    if phase == "between_turns":
+                        saved_answer = (prior.get("last_answer") or "").strip()
+                        if saved_answer:
+                            self.log("پاسخ واقعی مرحله قبل بازیابی شد؛ ادامه از فاصله بین مراحل.")
+                            resume_result = {"status": "completed", "text": saved_answer,
+                                             "message": "پاسخ مرحله قبل بازیابی شد."}
                         else:
-                            self.log("هنوز پاسخی از دستیار پیدا نشد؛ منتظر پاسخ می‌مانم و سپس ادامه می‌دهم.")
-                            resume_result = self._wait_until_idle(page, count, "")
-                            if resume_result.get("status") == "completed":
-                                count, current_text = self._assistant_messages(page)
-                                self._send(page, "ادامه بده؛ از آخرین نقطه ادامه بده و کارهای انجام‌شده را تکرار نکن.")
-                                turn += 1
-                                self._save_state(turn=turn, conversation_url=page.url, status="running",
-                                                 last_answer=current_text[-12000:])
-                                resume_result = self._wait_until_idle(page, count, current_text)
+                            resume_result = {"status": "unreadable", "text": "",
+                                             "message": "پاسخ ذخیره‌شده خالی است؛ مرحله تکمیل‌شده محسوب نمی‌شود."}
+                    else:
+                        self.log("اجرای قبلی هنگام انتظار برای پاسخ متوقف شده؛ متن واقعی مکالمه بررسی می‌شود.")
+                        if self._is_generating(page):
+                            self.log("ChatGPT هنوز در حال تولید پاسخ است؛ منتظر پایان تولید می‌مانم.")
+                        resume_result = self._wait_until_idle(
+                            page, max(0, count - 1) if current_text else count, ""
+                        )
+                        if resume_result.get("status") != "completed":
+                            self.log(resume_result.get("message", "پاسخ هنوز قابل تأیید نیست."))
                 else:
                     turn = 0
                     self._save_state(turn=0, conversation_url=page.url, status="ready",
-                                     mission_preview=self.mission[:300], last_answer="")
-
+                                     phase="ready", mission_preview=self.mission[:300], last_answer="")
                 if turn == 0:
                     initial = (
                         self.mission + "\n\n"
@@ -477,7 +477,8 @@ class OperatorWorker(threading.Thread):
                     )
                     count, previous_text = self._assistant_messages(page)
                     self._send(page, initial)
-                    self._save_state(turn=1, conversation_url=page.url, status="running", last_answer="")
+                    self._save_state(turn=1, conversation_url=page.url, status="running",
+                                     phase="waiting_for_answer", last_answer="")
                     result = self._wait_until_idle(page, count, previous_text)
                     turn = 1
                 elif resume_result is not None:
@@ -515,7 +516,7 @@ class OperatorWorker(threading.Thread):
 
                     answer = result["text"]
                     self._save_state(turn=turn, conversation_url=page.url, status="paused",
-                                     last_answer=answer[-12000:])
+                                     phase="between_turns", last_answer=answer[-12000:])
                     self.log(f"مرحله {turn} تمام شد.")
                     if self.done_phrase and self.done_phrase in answer:
                         self.log("عبارت پایان در پاسخ دیده شد؛ مأموریت خاتمه یافت.")
@@ -538,7 +539,7 @@ class OperatorWorker(threading.Thread):
                     self._send(page, "ادامه بده؛ دقیقاً از آخرین نقطه ادامه بده و کارهای انجام‌شده را تکرار نکن. اگر محدودیت حساب، نیاز به ورود، تأیید امنیتی یا مانع واقعی وجود دارد، به‌جای تلاش برای دور زدن آن، واضح گزارش بده.")
                     turn += 1
                     self._save_state(turn=turn, conversation_url=page.url, status="running",
-                                     last_answer=answer[-12000:])
+                                     phase="waiting_for_answer", last_answer=answer[-12000:])
                     result = self._wait_until_idle(page, count, previous_text)
 
                 if self._stop_event.is_set():
