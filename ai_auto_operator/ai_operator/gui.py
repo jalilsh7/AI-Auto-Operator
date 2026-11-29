@@ -43,7 +43,7 @@ class App:
         main.pack(fill="both", expand=True)
 
         ttk.Label(main, text="اپراتور خودکار ChatGPT", font=("Segoe UI", 18, "bold")).pack(anchor="w")
-        ttk.Label(main, text="نسخه آزمایشی ۲ • استفاده از حساب رایگان، بدون API Key",
+        ttk.Label(main, text="نسخه ماژولار • استفاده از حساب ChatGPT، بدون API Key",
                   foreground="#39734d").pack(anchor="w", pady=(0, 10))
 
         ttk.Label(main, text="دستور مأموریت / دستورالعمل اصلی:").pack(anchor="w")
