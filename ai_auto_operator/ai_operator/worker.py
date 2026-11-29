@@ -13,13 +13,11 @@ from .models import Phase, RunStateMachine
 STATE_FILE = Path(__file__).resolve().parents[1] / "operator_state.json"
 
 class OperatorWorker(threading.Thread):
-    def __init__(self, mission, logger, resume=True, max_retries=3,
-                 conversation_url="https://chatgpt.com/"):
+    def __init__(self, mission, logger, resume=True, conversation_url="https://chatgpt.com/"):
         super().__init__(daemon=True)
         self.mission = mission
         self.logger = logger
         self.resume = resume
-        self.max_retries = max_retries
         self.conversation_url = conversation_url
         self._stop_event = threading.Event()
         self.mission_hash = hashlib.sha256(mission.encode("utf-8")).hexdigest()
@@ -220,24 +218,6 @@ class OperatorWorker(threading.Thread):
 
         self._transition(Phase.STOPPED)
         return {"status": "stopped", "message": "توقف دستی", "text": ""}
-
-    def _retry_network(self, page):
-        for attempt in range(1, self.max_retries + 1):
-            if self._stop_event.is_set():
-                return False
-            self.log(f"خطای موقت؛ تلاش مجدد {attempt} از {self.max_retries}...")
-            try:
-                page.reload(wait_until="domcontentloaded", timeout=45000)
-                time.sleep(min(5 * attempt, 15))
-                kind, _ = self._detect_blocker(page)
-                if kind is None:
-                    return True
-                if kind in ("rate_limit", "human_check", "login"):
-                    return False
-            except Exception as exc:
-                self.log(f"تلاش مجدد ناموفق بود: {exc}")
-            time.sleep(3)
-        return False
 
     def run(self):
         try:
@@ -478,16 +458,8 @@ class OperatorWorker(threading.Thread):
                         result = self._wait_until_idle(page, count, previous_text)
                         continue
                     if result["status"] == "network":
-                        if self._retry_network(page):
-                            count, current_text = self._assistant_messages(page)
-                            saved = self._load_state() or {}
-                            saved_previous = (saved.get("last_answer") or "").strip()
-                            saved_hash = saved.get("last_answer_hash") or ""
-                            previous_text = current_text if self._answer_matches_saved(current_text, saved_previous, saved_hash) else saved_previous
-                            result = self._wait_until_idle(page, count, previous_text)
-                            continue
                         self._transition(Phase.BLOCKED)
-                        self.log("بازیابی شبکه موفق نبود؛ توقف ایمن.")
+                        self.log("خطای شبکه شناسایی شد؛ برای جلوگیری از ارسال یا تکمیل اشتباه، اجرا متوقف شد.")
                         break
                     if result["status"] != "completed":
                         if result["status"] != "stopped" and self.state_machine.current != Phase.BLOCKED:
