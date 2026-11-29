@@ -46,14 +46,10 @@ class OperatorWorker(threading.Thread):
         self.conversation_url = conversation_url
         self._stop_event = threading.Event()
         self._page = None
-        self._confirm_event = threading.Event()
         self.mission_hash = hashlib.sha256(mission.encode("utf-8")).hexdigest()
 
     def stop(self):
         self._stop_event.set()
-
-    def confirm_page(self):
-        self._confirm_event.set()
 
     def log(self, text):
         self.logger(text)
@@ -240,23 +236,33 @@ class OperatorWorker(threading.Thread):
             return {"diagnostic_error": str(exc)}
 
     def _is_generating(self, page):
+        """Use ChatGPT's dedicated stop-generation controls, not generic page text."""
         selectors = [
             '[data-testid="stop-button"]',
-            'button[aria-label*="Stop"]',
+            'button[aria-label*="Stop generating" i]',
+            'button[aria-label*="Stop streaming" i]',
             'button[aria-label*="توقف"]',
         ]
         for selector in selectors:
             try:
                 loc = page.locator(selector)
                 for i in range(loc.count()):
-                    if loc.nth(i).is_visible():
+                    item = loc.nth(i)
+                    if item.is_visible() and item.is_enabled():
                         return True
             except Exception:
                 pass
-        # Avoid broad text matching across every button: unrelated or stale
-        # controls can contain "Stop". Only the dedicated stop-generation
-        # control above is treated as an active generation signal.
         return False
+
+    def _is_ready_for_input(self, page):
+        """Composer must be visible/enabled and no generation control may be active."""
+        try:
+            composer = self._find_composer(page)
+            if composer is None or not composer.is_visible() or not composer.is_enabled():
+                return False
+            return not self._is_generating(page)
+        except Exception:
+            return False
 
     def _user_message_snapshot(self, page):
         """Return visible user-authored message count and latest exact text."""
@@ -392,26 +398,25 @@ class OperatorWorker(threading.Thread):
             time.sleep(2)
         return False, "خلاصه در گفت‌وگوی جدید تأیید نشد؛ توقف ایمن."
 
-    def _wait_until_idle(self, page, previous_count, previous_text="", timeout=900, allow_existing=False):
+    def _wait_until_idle(self, page, previous_count, previous_text="", timeout=None, allow_existing=False):
         """
-        Poll the latest assistant message every two seconds.
-        A new assistant turn is identified by message-count growth OR changed
-        assistant text. Completion is based only on assistant-authored text,
-        not the live transcript fallback (which may include the user's prompt).
+        Wait indefinitely for a genuinely new assistant answer to finish.
+        Poll every two seconds. Completion requires:
+        - a new/changed assistant answer (or explicit resume allowance),
+        - the same answer snapshot on consecutive polls,
+        - the composer ready and no active generation control.
+        No fixed inter-message delay or response timeout is used.
         """
         self.log("__LIVE_CLEAR__")
-        self.log("هر ۲ ثانیه وضعیت پاسخ ChatGPT بررسی می‌شود...")
-        deadline = time.time() + timeout
-        wait_started_at = time.time()
+        self.log("پایش پاسخ هر ۲ ثانیه انجام می‌شود؛ تا پایان واقعی پاسخ منتظر می‌مانم.")
         last_text = ""
-        stable_since = None
-        idle_since = None
-        last_diagnostic = 0
+        stable_polls = 0
         last_live_text = None
         last_live_emit = 0
+        last_diagnostic = 0
         new_answer_seen = False
 
-        while time.time() < deadline and not self._stop_event.is_set():
+        while not self._stop_event.is_set():
             if self._is_context_full(page):
                 return {"status": "context_full", "message": "Context window full", "text": ""}
             kind, message = self._detect_blocker(page)
@@ -424,9 +429,6 @@ class OperatorWorker(threading.Thread):
             assistant_text = (assistant_text or "").strip()
             live_text = self._live_answer_text(page)
 
-            # Count growth catches a newly-added assistant bubble even when
-            # its text happens to match the previous answer. Text comparison
-            # catches streaming edits within an existing assistant node.
             count_advanced = count > int(previous_count or 0)
             text_changed = bool(assistant_text) and (
                 not previous_text or assistant_text != previous_text.strip()
@@ -440,63 +442,35 @@ class OperatorWorker(threading.Thread):
                 last_live_emit = now
 
             if assistant_text and new_answer_seen:
-                if assistant_text != last_text:
+                if assistant_text == last_text:
+                    stable_polls += 1
+                else:
                     last_text = assistant_text
-                    stable_since = now
-                if generating:
-                    idle_since = None
-                elif idle_since is None:
-                    idle_since = now
+                    stable_polls = 1
 
-                # The answer is complete when the assistant bubble is new,
-                # its text has stopped changing, and ChatGPT's dedicated
-                # generation control is no longer active.
-                if (not generating and stable_since is not None and idle_since is not None
-                        and now - stable_since >= 8 and now - idle_since >= 8):
+                ready = self._is_ready_for_input(page)
+                if not generating and ready and stable_polls >= 2:
                     return {
                         "status": "completed",
-                        "message": "پیام جدید دستیار شناسایی شد؛ متن ۸ ثانیه ثابت و تولید غیرفعال است.",
+                        "message": "پاسخ جدید در چند بررسی متوالی ثابت بود و کادر پیام آماده دریافت است.",
                         "text": assistant_text,
                     }
             else:
-                if generating:
-                    idle_since = None
-                elif idle_since is None:
-                    idle_since = now
+                stable_polls = 0
 
             if now - last_diagnostic >= 15:
                 self.log(
-                    f"وضعیت تشخیصی | generating={generating} | assistant_messages={count} | "
-                    f"assistant_chars={len(assistant_text)} | live_chars={len(live_text)} | "
-                    f"count_advanced={count_advanced} | text_changed={text_changed} | "
-                    f"new_answer_seen={new_answer_seen} | "
-                    f"stable_seconds={int(now - stable_since) if stable_since else 0}"
+                    f"وضعیت تشخیصی | generating={generating} | ready_for_input={self._is_ready_for_input(page)} | "
+                    f"assistant_messages={count} | assistant_chars={len(assistant_text)} | "
+                    f"live_chars={len(live_text)} | count_advanced={count_advanced} | "
+                    f"text_changed={text_changed} | new_answer_seen={new_answer_seen} | "
+                    f"stable_polls={stable_polls}"
                 )
                 last_diagnostic = now
 
-            if not new_answer_seen and now - wait_started_at >= 180:
-                return {
-                    "status": "no_response",
-                    "message": "در ۱۸۰ ثانیه اخیر پیام جدیدی از دستیار شناسایی نشد؛ برای جلوگیری از ارسال تکراری، اجرا متوقف شد.",
-                    "text": "",
-                }
-
-            if new_answer_seen and generating and stable_since is not None and now - stable_since >= 240:
-                return {
-                    "status": "generation_stuck",
-                    "message": "متن پاسخ ۲۴۰ ثانیه ثابت مانده اما کنترل تولید هنوز فعال است؛ اجرا برای بررسی متوقف شد.",
-                    "text": "",
-                }
-
             time.sleep(2)
 
-        if self._stop_event.is_set():
-            return {"status": "stopped", "message": "توقف دستی", "text": ""}
-        return {
-            "status": "timeout",
-            "message": "پایان پاسخ قابل تأیید نشد؛ اجرا متوقف شد.",
-            "text": "",
-        }
+        return {"status": "stopped", "message": "توقف دستی", "text": ""}
 
     def _retry_network(self, page):
         for attempt in range(1, self.max_retries + 1):
@@ -538,34 +512,29 @@ class OperatorWorker(threading.Thread):
                 context = browser.contexts[0]
                 page = context.pages[0] if context.pages else context.new_page()
                 self._page = page
-                self.log("لینک واردشده در Chrome باز شد. اگر لازم است وارد حساب شو و تأیید امنیتی را دستی انجام بده.")
-                self.log("منتظر آماده‌شدن صفحه گفت‌وگو و کادر پیام هستم...")
+                self.log("لینک در Chrome باز شد؛ پس از ورود دستی، اپراتور صفحه آماده را خودکار تشخیص می‌دهد.")
+                self.log("منتظر صفحه مکالمه و آماده‌شدن کادر پیام هستم؛ نیازی به تأیید دستی نیست...")
                 ready_notified = False
-                confirmed = False
-                wait_deadline = time.time() + 1800
-                while time.time() < wait_deadline and not self._stop_event.is_set():
+                while not self._stop_event.is_set():
                     try:
                         is_chat_url = "/c/" in page.url or "/g/" in page.url
-                        if is_chat_url and self._find_composer(page) is not None and not ready_notified:
-                            self.log("__PAGE_READY__")
-                            ready_notified = True
+                        if is_chat_url and self._find_composer(page) is not None:
+                            if not ready_notified:
+                                self.log("__PAGE_READY__")
+                                ready_notified = True
+                            break
                     except Exception:
                         pass
-                    if self._confirm_event.is_set():
-                        confirmed = True
-                        break
                     time.sleep(1)
                 if self._stop_event.is_set():
                     return
-                if not confirmed:
-                    self.log("تأیید دستی تا ۳۰ دقیقه انجام نشد؛ اجرا متوقف شد.")
-                    self._save_state(status="paused", error="Manual page confirmation timed out")
-                    return
                 if self._find_composer(page) is None:
-                    self.log("کادر پیام در صفحه انتخاب‌شده پیدا نشد؛ صفحه را بررسی و دوباره اجرا کن.")
-                    self._save_state(status="paused", error="Composer not found after confirmation")
+                    self.log("کادر پیام آماده نیست؛ تا آماده‌شدن آن منتظر می‌مانم.")
+                    while not self._stop_event.is_set() and self._find_composer(page) is None:
+                        time.sleep(1)
+                if self._stop_event.is_set():
                     return
-                self.log("صفحه موردنظر تأیید شد؛ مأموریت اجرا می‌شود.")
+                self.log("صفحه به‌صورت خودکار آماده تشخیص داده شد؛ اجرای مأموریت آغاز می‌شود.")
                 kind, message = self._detect_blocker(page)
                 if kind and kind != "login":
                     self.log(message)
@@ -662,16 +631,6 @@ class OperatorWorker(threading.Thread):
                     self._save_state(turn=turn, conversation_url=page.url, status="paused",
                                      phase="between_turns", last_answer=answer[-12000:])
                     self.log(f"مرحله {turn} تمام شد.")
-                    if turn >= self.max_turns:
-                        self.log("به سقف مراحل این اجرا رسیدیم؛ وضعیت ذخیره شد.")
-                        break
-
-                    for remaining in range(self.interval_seconds, 0, -1):
-                        if self._stop_event.is_set():
-                            break
-                        if remaining % 30 == 0 or remaining <= 10:
-                            self.log(f"تا درخواست ادامه: {remaining} ثانیه")
-                        time.sleep(1)
                     if self._stop_event.is_set():
                         break
 
@@ -685,7 +644,7 @@ class OperatorWorker(threading.Thread):
                 if self._stop_event.is_set():
                     self._save_state(status="paused", turn=turn, conversation_url=page.url)
                     self.log("توقف دستی ثبت شد؛ وضعیت برای اجرای بعدی ذخیره شد.")
-                self.log("مرورگر برای بررسی دستی باز می‌ماند. با بستن برنامه، پنجره مرورگر نیز بسته می‌شود.")
+                self.log("اپراتور در حالت پایش باقی می‌ماند؛ برای توقف از دکمه توقف استفاده کن.")
                 while not self._stop_event.is_set():
                     time.sleep(1)
                 context.close()
