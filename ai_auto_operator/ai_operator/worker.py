@@ -357,15 +357,21 @@ class OperatorWorker(threading.Thread):
         except Exception as exc:
             return False, f"کلیک New chat ناموفق بود: {exc}"
 
-        deadline = time.time() + 180
         changed = False
-        while time.time() < deadline and not self._stop_event.is_set():
+        while not self._stop_event.is_set():
+            kind, msg = self._detect_blocker(page)
+            if kind:
+                return False, msg
             try:
                 page.wait_for_load_state("domcontentloaded", timeout=1500)
             except Exception:
                 pass
             try:
-                if page.url != old_url or ("context window full" not in self._body_text(page) and self._find_composer(page) is not None):
+                page_ready = (
+                    (page.url != old_url or "context window full" not in self._body_text(page))
+                    and self._find_composer(page) is not None
+                )
+                if page_ready:
                     changed = True
                     break
             except Exception:
@@ -374,29 +380,33 @@ class OperatorWorker(threading.Thread):
         if self._stop_event.is_set():
             return False, "توقف دستی هنگام انتقال."
         if not changed:
-            return False, "صفحه جدید تأیید نشد؛ توقف ایمن."
+            return False, "صفحه جدید آماده نشد."
 
-        self.log("صفحه جدید باز شد؛ منتظر خلاصه خودکار می‌مانم.")
-        deadline = time.time() + 180
+        self.log("گفت‌وگوی جدید باز شد؛ منتظر پایان خلاصه‌سازی خودکار می‌مانم.")
         last_summary = ""
-        stable_since = None
-        while time.time() < deadline and not self._stop_event.is_set():
+        stable_polls = 0
+        while not self._stop_event.is_set():
             kind, msg = self._detect_blocker(page)
             if kind:
                 return False, msg
             _, summary = self._assistant_messages(page)
             summary = summary.strip()
-            if summary and summary != old_text:
-                if summary != last_summary:
+            generating = self._is_generating(page)
+            ready = self._is_ready_for_input(page)
+            if summary and summary != old_text and not generating and ready:
+                if summary == last_summary:
+                    stable_polls += 1
+                else:
                     last_summary = summary
-                    stable_since = time.time()
-                elif stable_since and time.time() - stable_since >= 8 and not self._is_generating(page):
-                    if self._find_composer(page) is not None:
-                        self._save_state(context_transfer="verified", conversation_url=page.url, last_answer=summary[-12000:])
-                        self.log("خلاصه انتقال‌یافته تأیید شد؛ آماده ادامه.")
-                        return True, "خلاصه انتقال‌یافته تأیید شد."
+                    stable_polls = 1
+                if stable_polls >= 2:
+                    self._save_state(context_transfer="verified", conversation_url=page.url, last_answer=summary[-12000:])
+                    self.log("خلاصه انتقال‌یافته آماده است؛ چرخه با «ادامه بده» از سر گرفته می‌شود.")
+                    return True, "خلاصه انتقال‌یافته آماده است."
+            else:
+                stable_polls = 0
             time.sleep(2)
-        return False, "خلاصه در گفت‌وگوی جدید تأیید نشد؛ توقف ایمن."
+        return False, "توقف دستی هنگام انتقال."
 
     def _wait_until_idle(self, page, previous_count, previous_text="", timeout=None, allow_existing=False):
         """
@@ -587,13 +597,23 @@ class OperatorWorker(threading.Thread):
                     self._save_state(turn=0, conversation_url=page.url, status="ready",
                                      phase="ready", mission_preview=self.mission[:300], last_answer="")
                 if turn == 0:
-                    initial = self.mission
                     count, previous_text = self._assistant_messages(page)
-                    self._send(page, initial)
-                    self._save_state(turn=1, conversation_url=page.url, status="running",
-                                     phase="waiting_for_answer", last_answer="")
-                    result = self._wait_until_idle(page, count, previous_text)
-                    turn = 1
+                    if self._is_context_full(page):
+                        result = {"status": "context_full", "text": "", "message": "Context window full"}
+                    elif self._is_generating(page) or previous_text.strip():
+                        self.log("صفحه از قبل پاسخ یا تولید فعال دارد؛ پیام جدید نمی‌فرستم و ابتدا وضعیت پاسخ را بررسی می‌کنم.")
+                        result = self._wait_until_idle(
+                            page, max(0, count - 1) if previous_text else count,
+                            previous_text if not self._is_generating(page) else "",
+                            allow_existing=True,
+                        )
+                    else:
+                        initial = self.mission or "ادامه بده"
+                        self._send(page, initial)
+                        self._save_state(turn=1, conversation_url=page.url, status="running",
+                                         phase="waiting_for_answer", last_answer="")
+                        result = self._wait_until_idle(page, count, previous_text)
+                        turn = 1
                 elif resume_result is not None:
                     result = resume_result
                 else:
