@@ -99,33 +99,31 @@ class ChatGPTClient:
                 continue
         return None
 
-    def assistant_messages(self, page):
-        # Deliberately strict: never use generic main/.markdown text as proof of an answer.
+    def message_snapshot(self, page):
+        """Read visible, explicitly role-tagged user and assistant messages in one DOM pass."""
         try:
-            data = page.evaluate("""() => {
-                const nodes = [...document.querySelectorAll('[data-message-author-role="assistant"]')]
-                    .filter(n => n.getClientRects().length || n.offsetHeight);
-                const values = nodes.map(n => (n.innerText || n.textContent || '')
-                    .replace(/\\u00a0/g, ' ').trim()).filter(Boolean);
-                return {count: values.length, text: values.length ? values[values.length - 1] : ''};
-            }""")
-            return int((data or {}).get("count") or 0), (data or {}).get("text") or ""
+            return page.evaluate("""() => {
+                const collect = role => {
+                    const nodes = [...document.querySelectorAll(
+                        '[data-message-author-role="' + role + '"]'
+                    )].filter(n => n.getClientRects().length || n.offsetHeight);
+                    const values = nodes.map(n => (n.innerText || n.textContent || '')
+                        .replace(/\\u00a0/g, ' ').trim()).filter(Boolean);
+                    return {count: values.length, last: values.length ? values[values.length - 1] : ''};
+                };
+                return {assistant: collect('assistant'), user: collect('user')};
+            }""") or {}
         except Exception as exc:
-            self.log(f"خواندن پیام دستیار ناموفق بود: {exc}")
-            return 0, ""
+            self.log(f"خواندن پیام‌های مکالمه ناموفق بود: {exc}")
+            return {}
+
+    def assistant_messages(self, page):
+        data = self.message_snapshot(page).get("assistant") or {}
+        return int(data.get("count") or 0), data.get("last") or ""
 
     def user_message_snapshot(self, page):
-        try:
-            data = page.evaluate("""() => {
-                const nodes = [...document.querySelectorAll('[data-message-author-role="user"]')]
-                    .filter(n => n.getClientRects().length || n.offsetHeight);
-                const values = nodes.map(n => (n.innerText || n.textContent || '')
-                    .replace(/\\u00a0/g, ' ').trim()).filter(Boolean);
-                return {count: values.length, last: values.length ? values[values.length - 1] : ''};
-            }""")
-            return int((data or {}).get("count") or 0), (data or {}).get("last") or ""
-        except Exception:
-            return 0, ""
+        data = self.message_snapshot(page).get("user") or {}
+        return int(data.get("count") or 0), data.get("last") or ""
 
     def is_generating(self, page):
         selectors = (
@@ -159,8 +157,11 @@ class ChatGPTClient:
         url = page.url
         body = self.body_text(page)
         composer = self.find_composer(page)
-        assistant_count, assistant_text = self.assistant_messages(page)
-        user_count, user_text = self.user_message_snapshot(page)
+        messages = self.message_snapshot(page)
+        assistant = messages.get("assistant") or {}
+        user = messages.get("user") or {}
+        assistant_count, assistant_text = int(assistant.get("count") or 0), assistant.get("last") or ""
+        user_count, user_text = int(user.get("count") or 0), user.get("last") or ""
         generating = self.is_generating(page)
         notice = self.visible_notices(page)
         if not notice and composer is None:
