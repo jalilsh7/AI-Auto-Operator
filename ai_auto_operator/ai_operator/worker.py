@@ -11,7 +11,12 @@ from pathlib import Path
 from datetime import datetime, timezone
 from playwright.sync_api import sync_playwright
 
-STATE_FILE = Path("operator_state.json")
+from .browser import BrowserManager
+from .chatgpt import ChatGPTClient
+from .state import StateStore
+from .models import Phase
+
+STATE_FILE = Path(__file__).resolve().parents[1] / "operator_state.json"
 
 RATE_LIMIT_PATTERNS = [
     "you've reached your limit", "you have reached your limit",
@@ -47,6 +52,9 @@ class OperatorWorker(threading.Thread):
         self._stop_event = threading.Event()
         self._page = None
         self.mission_hash = hashlib.sha256(mission.encode("utf-8")).hexdigest()
+        self.state_store = StateStore(STATE_FILE)
+        self.chat = ChatGPTClient(logger=self.log, stop_event=self._stop_event)
+        self.browser_manager = None
 
     def stop(self):
         self._stop_event.set()
@@ -55,380 +63,90 @@ class OperatorWorker(threading.Thread):
         self.logger(text)
 
     def _load_state(self):
-        if not self.resume or not STATE_FILE.exists():
-            return None
-        try:
-            state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-            if state.get("mission_hash") == self.mission_hash:
-                return state
-        except Exception as exc:
-            self.log(f"فایل وضعیت قابل خواندن نبود؛ اجرای تازه آغاز می‌شود: {exc}")
-        return None
+        return self.state_store.load(self.mission_hash)
 
     def _save_state(self, **updates):
-        state = {}
-        if STATE_FILE.exists():
-            try:
-                state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-            except Exception:
-                state = {}
-        state.update(updates)
-        state.update({
-            "mission_hash": self.mission_hash,
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-        })
-        tmp = STATE_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(STATE_FILE)
+        return self.state_store.save(self.mission_hash, **updates)
 
     def _body_text(self, page):
-        try:
-            return page.locator("body").inner_text(timeout=4000).lower()
-        except Exception:
-            return ""
+        return self.chat.body_text(page)
 
     def _detect_blocker(self, page):
-        text = self._body_text(page)
-        url = page.url.lower()
-        if any(p in text for p in HUMAN_CHECK_PATTERNS):
-            return "human_check", "تأیید امنیتی/CAPTCHA دیده شد؛ اقدام دستی لازم است."
-        if any(p in text for p in RATE_LIMIT_PATTERNS):
-            return "rate_limit", "احتمالاً محدودیت مصرف یا سقف پیام حساب فعال شده؛ بعداً دستی بررسی کن."
-        if any(part in url for part in ("/auth/", "/login", "auth.openai.com")) or any(p in text for p in AUTH_PATTERNS):
-            return "login", "نشست ورود معتبر نیست؛ در مرورگر وارد حساب شو."
-        if any(p in text for p in NETWORK_PATTERNS):
-            return "network", "پیام خطای شبکه یا خطای موقت صفحه شناسایی شد."
-        return None, None
+        return self.chat.detect_blocker(page)
 
     def _find_composer(self, page):
-        selectors = [
-            "#prompt-textarea",
-            'div[contenteditable="true"][data-testid="composer"]',
-            'div[contenteditable="true"]',
-            "textarea",
-        ]
-        for selector in selectors:
-            loc = page.locator(selector)
-            try:
-                for i in range(loc.count() - 1, -1, -1):
-                    item = loc.nth(i)
-                    if item.is_visible() and item.is_enabled():
-                        return item
-            except Exception:
-                pass
-        return None
+        return self.chat.find_composer(page)
 
     def _assistant_messages(self, page):
-        """Read only assistant-authored content; never treat the user's prompt as an answer."""
-        try:
-            data = page.evaluate("""() => {
-                const clean = value => (value || '').replace(/\\u00a0/g, ' ').trim();
-                const direct = [...document.querySelectorAll(
-                    '[data-message-author-role="assistant"], [data-message-author-role="assistant" i]'
-                )];
-                const messages = direct.map(node => clean(node.innerText || node.textContent)).filter(Boolean);
-                if (messages.length) return {count: messages.length, text: messages[messages.length - 1]};
-                const turns = [...document.querySelectorAll('[data-testid^="conversation-turn-"], [data-testid*="conversation-turn"]')];
-                const nested = [];
-                for (const turn of turns) {
-                    const node = turn.querySelector('[data-message-author-role="assistant"], [data-message-author-role="assistant" i]');
-                    if (node) {
-                        const value = clean(node.innerText || node.textContent);
-                        if (value) nested.push(value);
-                    }
-                }
-                return nested.length
-                    ? {count: nested.length, text: nested[nested.length - 1]}
-                    : {count: 0, text: ''};
-            }""")
-            if data and data.get("text"):
-                return int(data.get("count") or 1), data["text"]
-        except Exception as exc:
-            self.log(f"خواندن پیام دستیار از DOM ناموفق بود: {exc}")
-        # ChatGPT occasionally removes role/testid attributes from its rendered
-        # conversation. Markdown/prose containers are a safer fallback than the
-        # entire main element, which also contains the user's prompt.
-        for selector in ('[data-message-author-role="assistant"] .markdown',
-                         '[data-message-author-role="assistant"]',
-                         '[data-testid*="assistant"] .markdown',
-                         'main .markdown', 'main [class*="markdown"]',
-                         'main [class*="prose"]'):
-            try:
-                loc = page.locator(selector)
-                visible_texts = []
-                for i in range(loc.count()):
-                    item = loc.nth(i)
-                    if item.is_visible():
-                        value = item.inner_text(timeout=1500).strip()
-                        if value and (not visible_texts or value != visible_texts[-1]):
-                            visible_texts.append(value)
-                if visible_texts:
-                    return len(visible_texts), visible_texts[-1]
-            except Exception:
-                continue
-        return 0, ""
+        return self.chat.assistant_messages(page)
 
     def _live_answer_text(self, page):
-        """Best-effort live snapshot of the latest rendered assistant markdown."""
-        try:
-            return page.evaluate("""() => {
-                const visible = el => !!(el && (el.getClientRects().length || el.offsetHeight));
-                const clean = el => (el.innerText || el.textContent || '').replace(/\\u00a0/g, ' ').trim();
-                const selectors = [
-                    '[data-message-author-role="assistant"] .markdown',
-                    '[data-message-author-role="assistant"]',
-                    'main .markdown',
-                    'main [class*="markdown"]',
-                    'main [class*="prose"]'
-                ];
-                for (const selector of selectors) {
-                    const nodes = [...document.querySelectorAll(selector)].filter(visible);
-                    for (let i = nodes.length - 1; i >= 0; i--) {
-                        const text = clean(nodes[i]);
-                        if (text) return text;
-                    }
-                }
-                // Newer ChatGPT layouts may render the conversation without the
-                // historical message-role/markdown attributes. Keep the live
-                // preview useful by falling back to the visible conversation
-                // region. This is display-only; completion detection still uses
-                // _assistant_messages and must not treat this transcript as proof.
-                const main = document.querySelector('main');
-                if (main && visible(main)) {
-                    let text = clean(main);
-                    text = text.replace(/\\n?ChatGPT can make mistakes\\. Check important info\\.?[\\s\\S]*$/i, '').trim();
-                    if (text) return text.slice(-12000);
-                }
-                return '';
-            }""") or ""
-        except Exception:
-            return ""
-
-    def _message_dom_diagnostics(self, page):
-        try:
-            return page.evaluate("""() => {
-                const selectors = [
-                    '[data-message-author-role="assistant"]',
-                    '[data-testid^="conversation-turn-"]',
-                    '[data-testid*="conversation-turn"]',
-                    'main article',
-                    'main',
-                    '[data-message-id]',
-                    'main .markdown',
-                    'main [class*="markdown"]',
-                    'main [class*="prose"]'
-                ];
-                const counts = {};
-                for (const s of selectors) counts[s] = document.querySelectorAll(s).length;
-                const main = document.querySelector('main');
-                const sample = (main ? main.innerText : document.body.innerText || '')
-                    .trim().slice(-1800);
-                const markers = [...document.querySelectorAll('main [data-testid], main [data-message-author-role]')]
-                    .slice(-20).map(e => ({
-                        tag: e.tagName,
-                        testid: e.getAttribute('data-testid'),
-                        role: e.getAttribute('data-message-author-role'),
-                        text: (e.innerText || '').trim().slice(0, 100)
-                    }));
-                return {counts, sample, markers};
-            }""")
-        except Exception as exc:
-            return {"diagnostic_error": str(exc)}
+        return self.chat.live_answer_text(page)
 
     def _is_generating(self, page):
-        """Use ChatGPT's dedicated stop-generation controls, not generic page text."""
-        selectors = [
-            '[data-testid="stop-button"]',
-            'button[aria-label*="Stop generating" i]',
-            'button[aria-label*="Stop streaming" i]',
-            'button[aria-label*="توقف"]',
-        ]
-        for selector in selectors:
-            try:
-                loc = page.locator(selector)
-                for i in range(loc.count()):
-                    item = loc.nth(i)
-                    if item.is_visible() and item.is_enabled():
-                        return True
-            except Exception:
-                pass
-        return False
+        return self.chat.is_generating(page)
 
     def _is_ready_for_input(self, page):
-        """Composer must be visible/enabled and no generation control may be active."""
-        try:
-            composer = self._find_composer(page)
-            if composer is None or not composer.is_visible() or not composer.is_enabled():
-                return False
-            return not self._is_generating(page)
-        except Exception:
-            return False
+        return self.chat.is_ready_for_input(page)
 
     def _user_message_snapshot(self, page):
-        """Return visible user-authored message count and latest exact text."""
-        try:
-            data = page.evaluate("""() => {
-                const nodes = [...document.querySelectorAll(
-                    '[data-message-author-role="user"], [data-message-author-role="user" i]'
-                )];
-                const values = nodes.map(node => (node.innerText || node.textContent || '')
-                    .replace(/\\u00a0/g, ' ').trim()).filter(Boolean);
-                return {count: values.length, last: values.length ? values[values.length - 1] : ''};
-            }""")
-            return int((data or {}).get("count") or 0), (data or {}).get("last") or ""
-        except Exception:
-            return 0, ""
+        return self.chat.user_message_snapshot(page)
 
     def _send(self, page, text):
-        composer = self._find_composer(page)
-        if composer is None:
-            raise RuntimeError("کادر نوشتن پیام پیدا نشد؛ مکالمه ChatGPT را باز کن.")
-
-        before_count, _ = self._user_message_snapshot(page)
-        composer.click()
-        composer.fill(text)
-        sent = False
-        for selector in ['button[data-testid="send-button"]', 'button[aria-label*="Send"]',
-                         'button[aria-label*="ارسال"]']:
-            try:
-                loc = page.locator(selector)
-                for i in range(loc.count() - 1, -1, -1):
-                    button = loc.nth(i)
-                    if button.is_visible() and button.is_enabled():
-                        button.click(timeout=5000)
-                        sent = True
-                        break
-            except Exception:
-                continue
-            if sent:
-                break
-        if not sent:
-            composer.press("Enter")
-
-        # A stale Stop button is NOT proof that this message was sent.
-        # Require a newly-added user bubble with the exact submitted text.
-        expected = " ".join((text or "").split())
-        deadline = time.time() + 25
-        while time.time() < deadline and not self._stop_event.is_set():
-            try:
-                current = self._find_composer(page)
-                if current is not None:
-                    try:
-                        value = current.input_value(timeout=700)
-                    except Exception:
-                        value = current.inner_text(timeout=700)
-                else:
-                    value = "pending"
-                after_count, latest_user_text = self._user_message_snapshot(page)
-                actual = " ".join((latest_user_text or "").split())
-                if after_count > before_count and actual == expected and not (value or "").strip():
-                    self.log("ارسال پیام تأیید شد؛ حباب کاربر با متن دقیق در مکالمه ثبت شده است.")
-                    return True
-            except Exception:
-                pass
-            time.sleep(0.5)
-
-        raise RuntimeError(
-            "ارسال پیام تأیید نشد؛ حباب کاربر با متن دقیق در مکالمه دیده نشد. "
-            "دکمه توقف تولید به‌تنهایی تأیید ارسال نیست؛ برای جلوگیری از ارسال تکراری اجرا متوقف شد."
+        receipt = self.chat.send(page, text)
+        self.log(
+            f"ارسال پیام تأیید شد؛ تعداد پیام‌های کاربر {receipt.user_count_before} به "
+            f"{receipt.user_count_after} رسید."
         )
+        return True
 
     def _is_context_full(self, page):
-        text = self._body_text(page)
-        return "context window full" in text and ("automatic summary" in text or "new chat" in text)
+        return self.chat.is_context_full(page)
 
     def _handle_context_full(self, page):
         old_url = page.url
-        _, old_text = self._assistant_messages(page)
-        if "context window full" not in self._body_text(page):
-            return False, "پیام پر شدن Context تأیید نشد."
-        try:
-            btn = page.get_by_role("button", name=re.compile(r"^New chat$", re.I))
-            target = None
-            for i in range(btn.count()):
-                candidate = btn.nth(i)
-                if candidate.is_visible() and candidate.is_enabled():
-                    target = candidate
-                    break
-            if target is None:
-                return False, "دکمه New chat پیدا نشد."
-            self.log("Context window full شناسایی شد؛ New chat کلیک می‌شود.")
-            target.click(timeout=10000)
-        except Exception as exc:
-            return False, f"کلیک New chat ناموفق بود: {exc}"
-
-        changed = False
+        if not self._is_context_full(page):
+            return False, "عبارت Context window full پیدا نشد."
+        if not self.chat.click_new_chat(page):
+            return False, "دکمه New chat پیدا نشد."
+        self.log("Context window full شناسایی شد؛ New chat کلیک شد.")
         while not self._stop_event.is_set():
-            kind, msg = self._detect_blocker(page)
-            if kind:
-                return False, msg
-            try:
-                page.wait_for_load_state("domcontentloaded", timeout=1500)
-            except Exception:
-                pass
-            try:
-                page_ready = (
-                    (page.url != old_url or "context window full" not in self._body_text(page))
-                    and self._find_composer(page) is not None
+            observation = self.chat.observe(page)
+            if observation.blocker:
+                _, message = self._detect_blocker(page)
+                return False, message or observation.blocker
+            left_old_conversation = page.url != old_url or not observation.context_full
+            if left_old_conversation and observation.ready_for_input:
+                self._save_state(
+                    context_transfer="verified",
+                    conversation_url=page.url,
+                    phase=Phase.READY_TO_SEND.value,
                 )
-                if page_ready:
-                    changed = True
-                    break
-            except Exception:
-                pass
-            time.sleep(2)
-        if self._stop_event.is_set():
-            return False, "توقف دستی هنگام انتقال."
-        if not changed:
-            return False, "صفحه جدید آماده نشد."
-
-        self.log("گفت‌وگوی جدید باز شد؛ منتظر آماده‌شدن صفحه و پایان هر تولید خودکار می‌مانم.")
-        while not self._stop_event.is_set():
-            kind, msg = self._detect_blocker(page)
-            if kind:
-                return False, msg
-            if self._find_composer(page) is not None and self._is_ready_for_input(page):
-                _, summary = self._assistant_messages(page)
-                if summary.strip():
-                    self._save_state(context_transfer="verified", conversation_url=page.url, last_answer=summary[-12000:])
-                else:
-                    self._save_state(context_transfer="page_ready", conversation_url=page.url)
-                self.log("صفحه جدید آماده دریافت پیام است؛ «ادامه بده» ارسال می‌شود.")
+                self.log("گفت‌وگوی جدید آماده است؛ پیام ادامه ارسال خواهد شد.")
                 return True, "صفحه جدید آماده است."
             time.sleep(2)
         return False, "توقف دستی هنگام انتقال."
 
     def _wait_until_idle(self, page, previous_count, previous_text="", timeout=None, allow_existing=False):
-        """
-        Wait indefinitely for a genuinely new assistant answer to finish.
-        Poll every two seconds. Completion requires:
-        - a new/changed assistant answer (or explicit resume allowance),
-        - the same answer snapshot on consecutive polls,
-        - the composer ready and no active generation control.
-        No fixed inter-message delay or response timeout is used.
-        """
+        """Poll a consolidated page observation until a new assistant answer is complete."""
         self.log("__LIVE_CLEAR__")
-        self.log("پایش پاسخ هر ۲ ثانیه انجام می‌شود؛ تا پایان واقعی پاسخ منتظر می‌مانم.")
+        self.log("پایش وضعیت هر ۲ ثانیه؛ بدون زمان‌بندی ثابت بین پیام‌ها.")
         last_text = ""
         stable_polls = 0
         last_live_text = None
-        last_live_emit = 0
         last_diagnostic = 0
         new_answer_seen = False
 
         while not self._stop_event.is_set():
-            if self._is_context_full(page):
+            observation = self.chat.observe(page)
+            if observation.context_full:
                 return {"status": "context_full", "message": "Context window full", "text": ""}
-            kind, message = self._detect_blocker(page)
-            if kind:
-                return {"status": kind, "message": message, "text": ""}
+            if observation.blocker:
+                _, message = self._detect_blocker(page)
+                return {"status": observation.blocker, "message": message or observation.blocker, "text": ""}
 
-            now = time.time()
-            generating = self._is_generating(page)
-            count, assistant_text = self._assistant_messages(page)
-            assistant_text = (assistant_text or "").strip()
-            live_text = self._live_answer_text(page)
-
+            assistant_text = (observation.assistant_text or "").strip()
+            count = observation.assistant_count
             count_advanced = count > int(previous_count or 0)
             text_changed = bool(assistant_text) and (
                 not previous_text or assistant_text != previous_text.strip()
@@ -436,10 +154,10 @@ class OperatorWorker(threading.Thread):
             if assistant_text and (count_advanced or text_changed or allow_existing):
                 new_answer_seen = True
 
-            if live_text and live_text != last_live_text and now - last_live_emit >= 0.35:
+            live_text = self._live_answer_text(page)
+            if live_text and live_text != last_live_text:
                 self.log("__LIVE_TEXT__" + live_text)
                 last_live_text = live_text
-                last_live_emit = now
 
             if assistant_text and new_answer_seen:
                 if assistant_text == last_text:
@@ -448,26 +166,24 @@ class OperatorWorker(threading.Thread):
                     last_text = assistant_text
                     stable_polls = 1
 
-                ready = self._is_ready_for_input(page)
-                if not generating and ready and stable_polls >= 2:
+                if observation.ready_for_input and stable_polls >= 3:
                     return {
                         "status": "completed",
-                        "message": "پاسخ جدید در چند بررسی متوالی ثابت بود و کادر پیام آماده دریافت است.",
+                        "message": "پاسخ دستیار ثابت است و صفحه آماده دریافت پیام بعدی است.",
                         "text": assistant_text,
                     }
             else:
                 stable_polls = 0
 
+            now = time.time()
             if now - last_diagnostic >= 15:
                 self.log(
-                    f"وضعیت تشخیصی | generating={generating} | ready_for_input={self._is_ready_for_input(page)} | "
-                    f"assistant_messages={count} | assistant_chars={len(assistant_text)} | "
-                    f"live_chars={len(live_text)} | count_advanced={count_advanced} | "
-                    f"text_changed={text_changed} | new_answer_seen={new_answer_seen} | "
+                    f"وضعیت | generating={observation.generating} | ready={observation.ready_for_input} | "
+                    f"assistant_count={count} | assistant_chars={len(assistant_text)} | "
+                    f"user_count={observation.user_count} | new_answer={new_answer_seen} | "
                     f"stable_polls={stable_polls}"
                 )
                 last_diagnostic = now
-
             time.sleep(2)
 
         return {"status": "stopped", "message": "توقف دستی", "text": ""}
@@ -495,22 +211,14 @@ class OperatorWorker(threading.Thread):
             prior = self._load_state()
             turn = int(prior.get("turn", 0)) if prior else 0
             with sync_playwright() as p:
-                self.log("Chrome معمولی، بدون حالت اجرای خودکار مستقیم، باز می‌شود...")
-                chrome_candidates = [
-                    os.path.join(os.environ.get("PROGRAMFILES", r"C:\\Program Files"), "Google", "Chrome", "Application", "chrome.exe"),
-                    os.path.join(os.environ.get("PROGRAMFILES(X86)", r"C:\\Program Files (x86)"), "Google", "Chrome", "Application", "chrome.exe"),
-                    os.path.join(os.environ.get("LOCALAPPDATA", ""), "Google", "Chrome", "Application", "chrome.exe"),
-                ]
-                chrome_exe = next((x for x in chrome_candidates if os.path.isfile(x)), None)
-                if not chrome_exe:
-                    raise RuntimeError("Google Chrome نصب‌شده پیدا نشد.")
-                profile_dir = str(Path("operator_chrome_profile").resolve())
-                port = "9222"
-                subprocess.Popen([chrome_exe, "--remote-debugging-port="+port, "--user-data-dir="+profile_dir, "--start-maximized", self.conversation_url], close_fds=True)
-                time.sleep(3)
-                browser = p.chromium.connect_over_cdp("http://127.0.0.1:"+port)
-                context = browser.contexts[0]
-                page = context.pages[0] if context.pages else context.new_page()
+                self.log("Chrome با مدیریت اتصال و بررسی آمادگی CDP باز می‌شود...")
+                self.browser_manager = BrowserManager(
+                    profile_dir=Path(__file__).resolve().parents[1] / "operator_chrome_profile",
+                    port=9222,
+                    logger=self.log,
+                )
+                page = self.browser_manager.connect(p, self.conversation_url)
+                context = self.browser_manager.context
                 self._page = page
                 self.log("لینک در Chrome باز شد؛ پس از ورود دستی، اپراتور صفحه آماده را خودکار تشخیص می‌دهد.")
                 self.log("منتظر صفحه مکالمه و آماده‌شدن کادر پیام هستم؛ نیازی به تأیید دستی نیست...")
@@ -541,7 +249,7 @@ class OperatorWorker(threading.Thread):
                     self._save_state(status="paused", error=message)
                     while not self._stop_event.is_set():
                         time.sleep(1)
-                    context.close()
+                    self.browser_manager.close()
                     return
 
                 resume_result = None
@@ -657,7 +365,7 @@ class OperatorWorker(threading.Thread):
                 self.log("اپراتور در حالت پایش باقی می‌ماند؛ برای توقف از دکمه توقف استفاده کن.")
                 while not self._stop_event.is_set():
                     time.sleep(1)
-                context.close()
+                self.browser_manager.close()
         except Exception as exc:
             self.log(f"خطای اجرایی: {exc}")
             self.log("جزئیات فنی خطا:\\n" + traceback.format_exc())
