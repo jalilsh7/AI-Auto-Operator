@@ -258,10 +258,27 @@ class OperatorWorker(threading.Thread):
         # control above is treated as an active generation signal.
         return False
 
+    def _user_message_snapshot(self, page):
+        """Return visible user-authored message count and latest exact text."""
+        try:
+            data = page.evaluate("""() => {
+                const nodes = [...document.querySelectorAll(
+                    '[data-message-author-role="user"], [data-message-author-role="user" i]'
+                )];
+                const values = nodes.map(node => (node.innerText || node.textContent || '')
+                    .replace(/\\u00a0/g, ' ').trim()).filter(Boolean);
+                return {count: values.length, last: values.length ? values[values.length - 1] : ''};
+            }""")
+            return int((data or {}).get("count") or 0), (data or {}).get("last") or ""
+        except Exception:
+            return 0, ""
+
     def _send(self, page, text):
         composer = self._find_composer(page)
         if composer is None:
             raise RuntimeError("کادر نوشتن پیام پیدا نشد؛ مکالمه ChatGPT را باز کن.")
+
+        before_count, _ = self._user_message_snapshot(page)
         composer.click()
         composer.fill(text)
         sent = False
@@ -281,29 +298,34 @@ class OperatorWorker(threading.Thread):
                 break
         if not sent:
             composer.press("Enter")
-        # Do not advance the turn counter unless the UI gives evidence that
-        # the composer was submitted or generation actually started.
-        deadline = time.time() + 15
+
+        # A stale Stop button is NOT proof that this message was sent.
+        # Require a newly-added user bubble with the exact submitted text.
+        expected = " ".join((text or "").split())
+        deadline = time.time() + 25
         while time.time() < deadline and not self._stop_event.is_set():
             try:
-                if self._is_generating(page):
-                    self.log("ارسال پیام تأیید شد؛ تولید پاسخ آغاز شده است.")
-                    return True
                 current = self._find_composer(page)
-                if current is None:
-                    time.sleep(0.5)
-                    continue
-                try:
-                    value = current.input_value(timeout=700)
-                except Exception:
-                    value = current.inner_text(timeout=700)
-                if not (value or "").strip():
-                    self.log("ارسال پیام تأیید شد؛ کادر پیام خالی شده است.")
+                if current is not None:
+                    try:
+                        value = current.input_value(timeout=700)
+                    except Exception:
+                        value = current.inner_text(timeout=700)
+                else:
+                    value = "pending"
+                after_count, latest_user_text = self._user_message_snapshot(page)
+                actual = " ".join((latest_user_text or "").split())
+                if after_count > before_count and actual == expected and not (value or "").strip():
+                    self.log("ارسال پیام تأیید شد؛ حباب کاربر با متن دقیق در مکالمه ثبت شده است.")
                     return True
             except Exception:
                 pass
             time.sleep(0.5)
-        raise RuntimeError("ارسال پیام تأیید نشد؛ کادر پیام احتمالاً پاک نشده است. برای جلوگیری از ثبت مرحله اشتباه، اجرا متوقف شد.")
+
+        raise RuntimeError(
+            "ارسال پیام تأیید نشد؛ حباب کاربر با متن دقیق در مکالمه دیده نشد. "
+            "دکمه توقف تولید به‌تنهایی تأیید ارسال نیست؛ برای جلوگیری از ارسال تکراری اجرا متوقف شد."
+        )
 
     def _is_context_full(self, page):
         text = self._body_text(page)
