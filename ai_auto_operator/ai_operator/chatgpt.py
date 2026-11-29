@@ -75,13 +75,13 @@ class ChatGPTClient:
         return None, None
 
     def detect_blocker(self, page):
-        composer = self.find_composer(page)
+        composer = self.find_composer(page, require_enabled=False)
         notice = self.visible_notices(page)
         if not notice and composer is None:
             notice = self.body_text(page)
         return self.classify_blocker(notice, page.url, self.has_human_challenge(page))
 
-    def find_composer(self, page):
+    def find_composer(self, page, require_enabled=True):
         selectors = (
             "#prompt-textarea",
             'div[contenteditable="true"][data-testid="composer"]',
@@ -93,7 +93,7 @@ class ChatGPTClient:
                 loc = page.locator(selector)
                 for index in range(loc.count() - 1, -1, -1):
                     item = loc.nth(index)
-                    if item.is_visible() and item.is_enabled():
+                    if item.is_visible() and (item.is_enabled() or not require_enabled):
                         return item
             except Exception:
                 continue
@@ -144,7 +144,7 @@ class ChatGPTClient:
         return False
 
     def is_ready_for_input(self, page):
-        composer = self.find_composer(page)
+        composer = self.find_composer(page, require_enabled=False)
         return bool(
             composer is not None
             and composer.is_visible()
@@ -156,7 +156,7 @@ class ChatGPTClient:
         # One bounded snapshot per polling cycle; avoid repeating body/DOM queries.
         url = page.url
         body = self.body_text(page)
-        composer = self.find_composer(page)
+        composer = self.find_composer(page, require_enabled=False)
         messages = self.message_snapshot(page)
         assistant = messages.get("assistant") or {}
         user = messages.get("user") or {}
