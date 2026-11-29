@@ -192,6 +192,17 @@ class OperatorWorker(threading.Thread):
                         if (text) return text;
                     }
                 }
+                // Newer ChatGPT layouts may render the conversation without the
+                // historical message-role/markdown attributes. Keep the live
+                // preview useful by falling back to the visible conversation
+                // region. This is display-only; completion detection still uses
+                // _assistant_messages and must not treat this transcript as proof.
+                const main = document.querySelector('main');
+                if (main && visible(main)) {
+                    let text = clean(main);
+                    text = text.replace(/\\n?ChatGPT can make mistakes\\. Check important info\\.?[\\s\\S]*$/i, '').trim();
+                    if (text) return text.slice(-12000);
+                }
                 return '';
             }""") or ""
         except Exception:
