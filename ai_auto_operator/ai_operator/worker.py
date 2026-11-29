@@ -206,7 +206,10 @@ class OperatorWorker(threading.Thread):
                     '[data-testid*="conversation-turn"]',
                     'main article',
                     'main',
-                    '[data-message-id]'
+                    '[data-message-id]',
+                    'main .markdown',
+                    'main [class*="markdown"]',
+                    'main [class*="prose"]'
                 ];
                 const counts = {};
                 for (const s of selectors) counts[s] = document.querySelectorAll(s).length;
@@ -365,6 +368,7 @@ class OperatorWorker(threading.Thread):
         return False, "خلاصه در گفت‌وگوی جدید تأیید نشد؛ توقف ایمن."
 
     def _wait_until_idle(self, page, previous_count, previous_text="", timeout=900):
+        self.log("__LIVE_CLEAR__")
         self.log("در حال تشخیص وضعیت پاسخ...")
         deadline = time.time() + timeout
         saw_new = False
