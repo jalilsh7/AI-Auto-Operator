@@ -174,7 +174,7 @@ class App:
                     self.live_answer.configure(state="disabled")
                     continue
                 self.log.configure(state="normal")
-                self.log.insert("end", msg + "\\n")
+                self.log.insert("end", msg + "\n")
                 self.log.see("end")
                 self.log.configure(state="disabled")
         except queue.Empty:
