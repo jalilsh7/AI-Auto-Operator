@@ -61,7 +61,7 @@ class App:
         self.start_btn = ttk.Button(buttons, text="۱. شروع / اتصال به ChatGPT", command=self.start)
         self.start_btn.pack(side="left", padx=(0, 8))
         self.stop_btn = ttk.Button(buttons, text="توقف", command=self.stop, state="disabled")
-        self.stop_btn.pack(side="left")
+        self.stop_btn.pack(side="left")\n        self.confirm_btn = ttk.Button(buttons, text="تأیید صفحه و ادامه", command=self.confirm_page, state="disabled")\n        self.confirm_btn.pack(side="left", padx=8)
 
         ttk.Label(main, text="گزارش اجرا:").pack(anchor="w", pady=(8, 2))
         self.log = tk.Text(main, height=15, wrap="word", state="disabled", bg="#101820", fg="#e8eef2")
@@ -115,7 +115,7 @@ class App:
             pass
         if self.worker and not self.worker.is_alive():
             self.start_btn.configure(state="normal")
-            self.stop_btn.configure(state="disabled")
+            self.stop_btn.configure(state="disabled")\n            self.confirm_btn.configure(state="disabled")
         self.root.after(500, self._poll_logs)
 
     def close(self):
