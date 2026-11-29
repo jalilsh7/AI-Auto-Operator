@@ -100,6 +100,12 @@ class App:
         self.start_btn.configure(state="disabled")
         self.stop_btn.configure(state="normal")
 
+    def confirm_page(self):
+        if self.worker and self.worker.is_alive():
+            self.worker.confirm_page()
+            self.confirm_btn.configure(state="disabled")
+            self.write_log("تأیید صفحه ثبت شد.")
+
     def stop(self):
         if self.worker:
             self.worker.stop()
@@ -110,8 +116,7 @@ class App:
             while True:
                 msg = self.log_queue.get_nowait()
                 self.log.configure(state="normal")
-                self.log.insert("end", msg + "
-")
+                self.log.insert("end", msg + "\n")
                 self.log.see("end")
                 self.log.configure(state="disabled")
         except queue.Empty:
