@@ -245,20 +245,26 @@ class ChatGPTClient:
             return ""
 
     def is_context_full(self, page, body_text=None):
-        body = body_text if body_text is not None else self.body_text(page)
-        if "context window full" not in body:
-            return False
+        # The global sidebar may always contain a New chat button. The trigger
+        # and its action must both be inside the active conversation region.
         try:
-            button = page.get_by_role("button", name=re.compile(r"^New chat$", re.I))
+            main = page.locator("main")
+            if not main.count():
+                return False
+            main_text = main.inner_text(timeout=3000).lower()
+            if "context window full" not in main_text:
+                return False
+            button = main.get_by_role("button", name=re.compile(r"^New chat$", re.I))
             return any(button.nth(i).is_visible() and button.nth(i).is_enabled()
                        for i in range(button.count()))
         except Exception:
             return False
 
     def click_new_chat(self, page):
-        if "context window full" not in self.body_text(page):
+        if not self.is_context_full(page):
             return False
-        button = page.get_by_role("button", name=re.compile(r"^New chat$", re.I))
+        main = page.locator("main")
+        button = main.get_by_role("button", name=re.compile(r"^New chat$", re.I))
         for index in range(button.count()):
             item = button.nth(index)
             if item.is_visible() and item.is_enabled():
