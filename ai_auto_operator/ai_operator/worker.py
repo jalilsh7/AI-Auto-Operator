@@ -247,7 +247,7 @@ class OperatorWorker(threading.Thread):
                 self._transition(Phase.INSPECTING)
                 self.log("صفحه به‌صورت خودکار آماده تشخیص داده شد؛ اجرای مأموریت آغاز می‌شود.")
                 kind, message = self._detect_blocker(page)
-                if kind and kind != "login":
+                if kind:
                     self._transition(Phase.BLOCKED)
                     self.log(message)
                     self._save_state(status="paused", error=message)
