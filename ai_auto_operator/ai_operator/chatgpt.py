@@ -27,7 +27,7 @@ class ChatGPTClient:
 
     @staticmethod
     def _clean(text):
-        return " ".join((text or "").replace("\\u00a0", " ").split())
+        return " ".join((text or "").replace("\u00a0", " ").split())
 
     def body_text(self, page):
         try:
@@ -35,25 +35,28 @@ class ChatGPTClient:
         except Exception:
             return ""
 
-    def detect_blocker(self, page):
-        text = self.body_text(page)
-        url = page.url.lower()
+    def classify_blocker(self, text, url):
+        text = (text or "").lower()
+        url = (url or "").lower()
         if any(p in text for p in self.HUMAN_PATTERNS):
             return "human_check", "تأیید امنیتی/CAPTCHA دیده شد؛ اقدام دستی لازم است."
         if any(p in text for p in self.RATE_LIMIT_PATTERNS):
             return "rate_limit", "احتمالاً محدودیت مصرف یا سقف پیام حساب فعال شده است."
-        if any(p in url for p in ("/auth/", "/login", "auth.openai.com")) or any(p in text for p in self.AUTH_PATTERNS):
+        if any(part in url for part in ("/auth/", "/login", "auth.openai.com")) or any(p in text for p in self.AUTH_PATTERNS):
             return "login", "نشست ورود معتبر نیست؛ در مرورگر وارد حساب شو."
         if any(p in text for p in self.NETWORK_PATTERNS):
             return "network", "پیام خطای شبکه یا خطای موقت صفحه شناسایی شد."
         return None, None
 
+    def detect_blocker(self, page):
+        return self.classify_blocker(self.body_text(page), page.url)
+
     def find_composer(self, page):
         selectors = (
             "#prompt-textarea",
             'div[contenteditable="true"][data-testid="composer"]',
-            'div[contenteditable="true"]',
-            "textarea",
+            'form div[contenteditable="true"]',
+            "form textarea",
         )
         for selector in selectors:
             try:
@@ -120,27 +123,33 @@ class ChatGPTClient:
         )
 
     def observe(self, page):
+        # One bounded snapshot per polling cycle; avoid repeating body/DOM queries.
+        url = page.url
+        body = self.body_text(page)
         composer = self.find_composer(page)
         assistant_count, assistant_text = self.assistant_messages(page)
         user_count, user_text = self.user_message_snapshot(page)
-        blocker, _ = self.detect_blocker(page)
-        body = self.body_text(page)
+        generating = self.is_generating(page)
+        blocker, _ = self.classify_blocker(body, url)
+        context_full = "context window full" in body
         return PageObservation(
-            url=page.url,
+            url=url,
             composer_visible=bool(composer and composer.is_visible()),
             composer_enabled=bool(composer and composer.is_enabled()),
-            generating=self.is_generating(page),
+            generating=generating,
             assistant_count=assistant_count,
             assistant_text=assistant_text,
             latest_user_text=user_text,
             user_count=user_count,
-            context_full="context window full" in body,
+            context_full=context_full,
             blocker=blocker or "",
         )
 
     def send(self, page, text):
+        if self.is_generating(page):
+            raise RuntimeError("ارسال انجام نشد؛ ChatGPT هنوز در حال تولید پاسخ است.")
         composer = self.find_composer(page)
-        if composer is None:
+        if composer is None or not composer.is_enabled():
             raise RuntimeError("کادر پیام فعال پیدا نشد.")
         before_count, _ = self.user_message_snapshot(page)
         composer.click()
@@ -180,6 +189,9 @@ class ChatGPTClient:
             if after_count > before_count and self._clean(latest) == expected and not (value or "").strip():
                 return SendReceipt(text=text, user_count_before=before_count,
                                    user_count_after=after_count, confirmed=True)
+            blocker, message = self.detect_blocker(page)
+            if blocker:
+                raise RuntimeError(message or blocker)
             time.sleep(0.5)
         raise RuntimeError("ارسال پیام پیش از تأیید متوقف شد.")
 
