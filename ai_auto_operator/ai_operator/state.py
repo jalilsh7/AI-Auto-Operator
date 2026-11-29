@@ -39,7 +39,7 @@ class StateStore:
             if self.path.exists():
                 try:
                     loaded = json.loads(self.path.read_text(encoding="utf-8"))
-                    if isinstance(loaded, dict):
+                    if isinstance(loaded, dict) and loaded.get("mission_hash") == mission_hash:
                         current = loaded
                 except (OSError, ValueError, json.JSONDecodeError):
                     current = {}
