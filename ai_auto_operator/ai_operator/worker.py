@@ -616,7 +616,7 @@ class OperatorWorker(threading.Thread):
                         break
 
                     count, previous_text = self._assistant_messages(page)
-                    self._send(page, "ادامه بده؛ دقیقاً از آخرین نقطه ادامه بده و کارهای انجام‌شده را تکرار نکن. اگر محدودیت حساب، نیاز به ورود، تأیید امنیتی یا مانع واقعی وجود دارد، به‌جای تلاش برای دور زدن آن، واضح گزارش بده.")
+                    self._send(page, "ادامه بده")
                     turn += 1
                     self._save_state(turn=turn, conversation_url=page.url, status="running",
                                      phase="waiting_for_answer", last_answer=answer[-12000:])
