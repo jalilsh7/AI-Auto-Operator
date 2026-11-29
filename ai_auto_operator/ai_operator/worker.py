@@ -359,6 +359,8 @@ class OperatorWorker(threading.Thread):
                     if result["status"] == "context_full":
                         ok, detail = self._handle_context_full(page, turn)
                         if not ok:
+                            if self.state_machine.current != Phase.BLOCKED:
+                                self._transition(Phase.BLOCKED)
                             self.log(detail)
                             self._save_state(status="paused", context_transfer="failed", turn=turn, conversation_url=page.url)
                             break
@@ -371,9 +373,12 @@ class OperatorWorker(threading.Thread):
                             count, previous_text = self._assistant_messages(page)
                             result = self._wait_until_idle(page, max(0, count - 1), previous_text)
                             continue
+                        self._transition(Phase.BLOCKED)
                         self.log("بازیابی شبکه موفق نبود؛ توقف ایمن.")
                         break
                     if result["status"] != "completed":
+                        if result["status"] != "stopped" and self.state_machine.current != Phase.BLOCKED:
+                            self._transition(Phase.BLOCKED)
                         self.log(result["message"])
                         break
 
