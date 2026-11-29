@@ -6,6 +6,7 @@ import re
 import subprocess
 import shutil
 import os
+import traceback
 from pathlib import Path
 from datetime import datetime, timezone
 from playwright.sync_api import sync_playwright
@@ -264,7 +265,21 @@ class OperatorWorker(threading.Thread):
         saw_new = False
         last_text = ""
         stable_since = None
+        last_diagnostic = 0
         while time.time() < deadline and not self._stop_event.is_set():
+            if time.time() - last_diagnostic >= 30:
+                try:
+                    title = page.title()
+                    count_now, text_now = self._assistant_messages(page)
+                    self.log(
+                        f"وضعیت تشخیصی | url={page.url} | title={title[:120]} | "
+                        f"composer={self._find_composer(page) is not None} | "
+                        f"assistant_messages={count_now} | last_message_chars={len(text_now)} | "
+                        f"generating={self._is_generating(page)}"
+                    )
+                except Exception as diagnostic_exc:
+                    self.log(f"خطا در ثبت وضعیت تشخیصی: {diagnostic_exc}")
+                last_diagnostic = time.time()
             if self._is_context_full(page):
                 return {"status": "context_full", "message": "Context window full", "text": ""}
             kind, message = self._detect_blocker(page)
@@ -458,4 +473,5 @@ class OperatorWorker(threading.Thread):
                 context.close()
         except Exception as exc:
             self.log(f"خطای اجرایی: {exc}")
+            self.log("جزئیات فنی خطا:\\n" + traceback.format_exc())
             self._save_state(status="error", error=str(exc))
