@@ -1,0 +1,13 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+
+# Local operator state and browser session (contains private session data)
+ai_auto_operator/operator_state.json
+ai_auto_operator/operator_state.json.*
+ai_auto_operator/operator_chrome_profile/
+
+# Local logs may contain private conversation URLs
+ai_auto_operator/logs/
