@@ -3,9 +3,9 @@ from tkinter import ttk, messagebox
 import threading
 import queue
 import logging
+from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
-from datetime import datetime
 from .worker import OperatorWorker
 
 class App:
@@ -16,13 +16,21 @@ class App:
         self.root.minsize(650, 560)
         self.worker = None
         self.log_queue = queue.Queue()
+        self._live_lock = threading.Lock()
+        self._pending_live_text = None
+        self._closing = False
         self.log_dir = Path(__file__).resolve().parents[1] / "logs"
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self.log_file = self.log_dir / "operator.log"
         self.file_logger = logging.getLogger("ai_auto_operator")
         self.file_logger.setLevel(logging.INFO)
         self.file_logger.handlers.clear()
-        handler = logging.FileHandler(self.log_file, encoding="utf-8")
+        for old_handler in self.file_logger.handlers[:]:
+            old_handler.close()
+            self.file_logger.removeHandler(old_handler)
+        handler = RotatingFileHandler(
+            self.log_file, maxBytes=2 * 1024 * 1024, backupCount=3, encoding="utf-8"
+        )
         handler.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(message)s"))
         self.file_logger.addHandler(handler)
         self.file_logger.propagate = False
@@ -90,13 +98,17 @@ class App:
             messagebox.showwarning("کلیپ‌بورد خالی است", "ابتدا لینک را کپی کن و دوباره روی «چسباندن لینک» بزن.")
 
     def write_log(self, msg):
-        # Live answer payloads are UI updates, not operational log entries.
-        if not str(msg).startswith(("__LIVE_TEXT__", "__LIVE_CLEAR__")):
+        message = str(msg)
+        if message.startswith("__LIVE_TEXT__"):
+            with self._live_lock:
+                self._pending_live_text = message[len("__LIVE_TEXT__"):]
+            return
+        if not message.startswith("__LIVE_CLEAR__"):
             try:
-                self.file_logger.info(str(msg).replace("\\n", " | "))
+                self.file_logger.info(message.replace("\\n", " | "))
             except Exception:
                 pass
-        self.log_queue.put(msg)
+        self.log_queue.put(message)
 
     def open_log(self):
         try:
@@ -161,31 +173,56 @@ class App:
                     self.live_answer.insert("1.0", "منتظر شروع پاسخ ChatGPT...")
                     self.live_answer.configure(state="disabled")
                     continue
-                if str(msg).startswith("__LIVE_TEXT__"):
-                    live_text = str(msg)[len("__LIVE_TEXT__"):]
-                    self.live_answer.configure(state="normal")
-                    self.live_answer.delete("1.0", "end")
-                    self.live_answer.insert("1.0", live_text)
-                    self.live_answer.see("end")
-                    self.live_answer.configure(state="disabled")
-                    continue
                 self.log.configure(state="normal")
-                self.log.insert("end", msg + "\n")
+                self.log.insert("end", msg + "\\n")
                 self.log.see("end")
                 self.log.configure(state="disabled")
         except queue.Empty:
             pass
+
+        with self._live_lock:
+            live_text = self._pending_live_text
+            self._pending_live_text = None
+        if live_text is not None:
+            self.live_answer.configure(state="normal")
+            self.live_answer.delete("1.0", "end")
+            self.live_answer.insert("1.0", live_text)
+            self.live_answer.see("end")
+            self.live_answer.configure(state="disabled")
+
         if self.worker and not self.worker.is_alive():
             self.start_btn.configure(state="normal")
             self.stop_btn.configure(state="disabled")
-        self.root.after(500, self._poll_logs)
+        if not self._closing:
+            self.root.after(500, self._poll_logs)
 
     def close(self):
+        if self._closing:
+            return
         if self.worker and self.worker.is_alive():
             if not messagebox.askyesno("خروج", "اپراتور در حال اجراست. متوقف و خارج می‌شوی؟"):
                 return
+            self._closing = True
+            self.start_btn.configure(state="disabled")
+            self.stop_btn.configure(state="disabled")
+            self.write_log("در حال توقف کنترل‌شده و آزادسازی منابع...")
             self.worker.stop()
-        self.root.destroy()
+            self.root.after(150, self._finish_close)
+            return
+        self._finish_close()
+
+    def _finish_close(self):
+        if self.worker and self.worker.is_alive():
+            self.root.after(150, self._finish_close)
+            return
+        try:
+            for handler in self.file_logger.handlers[:]:
+                handler.flush()
+                handler.close()
+                self.file_logger.removeHandler(handler)
+        finally:
+            self.root.destroy()
+
 
 def run_app():
     root = tk.Tk()
