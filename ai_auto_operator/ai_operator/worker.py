@@ -135,7 +135,7 @@ class OperatorWorker(threading.Thread):
                     turn=next_turn, status="running", conversation_url=page.url,
                     context_transfer="verified", phase=Phase.WAITING_FOR_RESPONSE.value,
                     send_status=SendStatus.SENT.value, pending_prompt="ادامه بده",
-                    last_answer="",
+                    last_answer="", last_answer_hash="",
                 )
                 self.log("صفحه جدید آماده شد و «ادامه بده» با موفقیت ارسال شد.")
                 return True, "انتقال انجام شد و ادامه ارسال شد."
