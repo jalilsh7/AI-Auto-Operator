@@ -133,10 +133,12 @@ class OperatorWorker(threading.Thread):
             if page.url != old_url and observation.ready_for_input:
                 self._transition(Phase.READY_TO_SEND)
                 next_turn = turn + 1
+                pending_user_count, _ = self._user_message_snapshot(page)
                 self._save_state(
                     turn=next_turn, status="running", conversation_url=page.url,
                     context_transfer="verified", phase=SendStatus.PREPARED.value,
                     send_status=SendStatus.PREPARED.value, pending_prompt="ادامه بده",
+                    pending_user_count=pending_user_count,
                     last_answer="", last_answer_hash="",
                 )
                 self._save_state(phase=SendStatus.SENDING.value, send_status=SendStatus.SENDING.value)
@@ -312,10 +314,12 @@ class OperatorWorker(threading.Thread):
                         elif page.url != prior.get("conversation_url") and self._is_ready_for_input(page):
                             self.log("صفحه جدید پس از انتقال قبلی پیدا شد؛ ادامه را بدون تکرار مأموریت ارسال می‌کنم.")
                             next_turn = turn + 1
+                            pending_user_count, _ = self._user_message_snapshot(page)
                             self._save_state(
                                 turn=next_turn, status="running", conversation_url=page.url,
                                 phase=SendStatus.PREPARED.value, send_status=SendStatus.PREPARED.value,
                                 context_transfer="verified", pending_prompt="ادامه بده",
+                                pending_user_count=pending_user_count,
                                 last_answer="", last_answer_hash="",
                             )
                             self._send(page, "ادامه بده")
@@ -335,8 +339,14 @@ class OperatorWorker(threading.Thread):
                             }
                     elif phase == SendStatus.PREPARED.value:
                         pending = prior.get("pending_prompt") or "ادامه بده"
-                        _, latest_user = self._user_message_snapshot(page)
-                        if " ".join(latest_user.split()) == " ".join(pending.split()):
+                        current_user_count, latest_user = self._user_message_snapshot(page)
+                        pending_count = prior.get("pending_user_count")
+                        message_is_new = (
+                            current_user_count > int(pending_count)
+                            if pending_count is not None
+                            else " ".join(latest_user.split()) == " ".join(pending.split())
+                        )
+                        if message_is_new and " ".join(latest_user.split()) == " ".join(pending.split()):
                             saved_previous = (prior.get("last_answer") or "").strip()
                             saved_hash = prior.get("last_answer_hash") or ""
                             baseline = current_text if self._answer_matches_saved(current_text, saved_previous, saved_hash) else saved_previous
@@ -360,11 +370,17 @@ class OperatorWorker(threading.Thread):
                         Phase.WAITING_FOR_RESPONSE.value,
                     ):
                         pending = prior.get("pending_prompt") or "ادامه بده"
-                        _, latest_user = self._user_message_snapshot(page)
+                        current_user_count, latest_user = self._user_message_snapshot(page)
+                        pending_count = prior.get("pending_user_count")
                         saved_previous = (prior.get("last_answer") or "").strip()
                         saved_hash = prior.get("last_answer_hash") or ""
                         baseline = current_text if self._answer_matches_saved(current_text, saved_previous, saved_hash) else saved_previous
-                        if " ".join(latest_user.split()) == " ".join(pending.split()):
+                        message_is_new = (
+                            current_user_count > int(pending_count)
+                            if pending_count is not None
+                            else " ".join(latest_user.split()) == " ".join(pending.split())
+                        )
+                        if message_is_new and " ".join(latest_user.split()) == " ".join(pending.split()):
                             self.log("پیام در مکالمه ثبت شده؛ از ارسال مجدد جلوگیری و منتظر پاسخ می‌مانم.")
                             self._save_state(phase=Phase.WAITING_FOR_RESPONSE.value, send_status=SendStatus.SENT.value)
                             resume_result = self._wait_until_idle(page, count, baseline)
@@ -420,10 +436,12 @@ class OperatorWorker(threading.Thread):
                         )
                     else:
                         initial = self.mission or "ادامه بده"
+                        pending_user_count, _ = self._user_message_snapshot(page)
                         self._save_state(
                             turn=1, conversation_url=page.url, status="running",
                             phase=SendStatus.PREPARED.value, send_status=SendStatus.PREPARED.value,
-                            pending_prompt=initial, last_answer="", last_answer_hash="",
+                            pending_prompt=initial, pending_user_count=pending_user_count,
+                            last_answer="", last_answer_hash="",
                         )
                         self._save_state(phase=SendStatus.SENDING.value, send_status=SendStatus.SENDING.value)
                         self._send(page, initial)
@@ -486,10 +504,12 @@ class OperatorWorker(threading.Thread):
 
                     count, previous_text = self._assistant_messages(page)
                     next_turn = turn + 1
+                    pending_user_count, _ = self._user_message_snapshot(page)
                     self._save_state(
                         turn=next_turn, conversation_url=page.url, status="running",
                         phase=SendStatus.PREPARED.value, send_status=SendStatus.PREPARED.value,
-                        pending_prompt="ادامه بده", last_answer=answer[-12000:], last_answer_hash=self._answer_hash(answer),
+                        pending_prompt="ادامه بده", pending_user_count=pending_user_count,
+                        last_answer=answer[-12000:], last_answer_hash=self._answer_hash(answer),
                     )
                     self._save_state(phase=SendStatus.SENDING.value, send_status=SendStatus.SENDING.value)
                     self._send(page, "ادامه بده")
