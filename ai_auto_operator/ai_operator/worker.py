@@ -13,19 +13,15 @@ from .models import Phase, RunStateMachine
 STATE_FILE = Path(__file__).resolve().parents[1] / "operator_state.json"
 
 class OperatorWorker(threading.Thread):
-    def __init__(self, mission, done_phrase, max_turns, interval_seconds, logger,
-                 resume=True, max_retries=3, conversation_url="https://chatgpt.com/"):
+    def __init__(self, mission, logger, resume=True, max_retries=3,
+                 conversation_url="https://chatgpt.com/"):
         super().__init__(daemon=True)
         self.mission = mission
-        self.done_phrase = done_phrase
-        self.max_turns = max_turns
-        self.interval_seconds = interval_seconds
         self.logger = logger
         self.resume = resume
         self.max_retries = max_retries
         self.conversation_url = conversation_url
         self._stop_event = threading.Event()
-        self._page = None
         self.mission_hash = hashlib.sha256(mission.encode("utf-8")).hexdigest()
         self.state_store = StateStore(STATE_FILE)
         self.chat = ChatGPTClient(logger=self.log, stop_event=self._stop_event)
