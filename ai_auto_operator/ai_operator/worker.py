@@ -123,9 +123,14 @@ class OperatorWorker(threading.Thread):
         return None
 
     def _assistant_messages(self, page):
+        # ChatGPT periodically changes message wrapper attributes. Prefer
+        # assistant-specific nodes, then inspect known turn/content wrappers.
         selectors = [
             '[data-message-author-role="assistant"]',
-            'main [data-testid^="conversation-turn-"]',
+            '[data-message-author-role="assistant" i]',
+            '[data-testid^="conversation-turn-"] [data-message-author-role]',
+            '[data-testid^="conversation-turn-"]',
+            '[data-testid*="conversation-turn"]',
             'main article',
         ]
         for selector in selectors:
@@ -137,10 +142,44 @@ class OperatorWorker(threading.Thread):
                         item = loc.nth(i)
                         text = item.inner_text(timeout=2500).strip()
                         if text:
+                            # For turn wrappers, avoid returning a user turn.
+                            role = (item.get_attribute("data-message-author-role") or "").lower()
+                            if "assistant" in selector and role and role != "assistant":
+                                continue
+                            if selector.endswith('[data-message-author-role]') and role != "assistant":
+                                continue
                             return count, text
             except Exception:
                 pass
         return 0, ""
+
+    def _message_dom_diagnostics(self, page):
+        try:
+            return page.evaluate("""() => {
+                const selectors = [
+                    '[data-message-author-role="assistant"]',
+                    '[data-testid^="conversation-turn-"]',
+                    '[data-testid*="conversation-turn"]',
+                    'main article',
+                    'main',
+                    '[data-message-id]'
+                ];
+                const counts = {};
+                for (const s of selectors) counts[s] = document.querySelectorAll(s).length;
+                const main = document.querySelector('main');
+                const sample = (main ? main.innerText : document.body.innerText || '')
+                    .trim().slice(-1800);
+                const markers = [...document.querySelectorAll('main [data-testid], main [data-message-author-role]')]
+                    .slice(-20).map(e => ({
+                        tag: e.tagName,
+                        testid: e.getAttribute('data-testid'),
+                        role: e.getAttribute('data-message-author-role'),
+                        text: (e.innerText || '').trim().slice(0, 100)
+                    }));
+                return {counts, sample, markers};
+            }""")
+        except Exception as exc:
+            return {"diagnostic_error": str(exc)}
 
     def _is_generating(self, page):
         selectors = [
@@ -277,6 +316,8 @@ class OperatorWorker(threading.Thread):
                         f"assistant_messages={count_now} | last_message_chars={len(text_now)} | "
                         f"generating={self._is_generating(page)}"
                     )
+                    if count_now == 0:
+                        self.log(f"ساختار DOM پیام‌ها: {self._message_dom_diagnostics(page)}")
                 except Exception as diagnostic_exc:
                     self.log(f"خطا در ثبت وضعیت تشخیصی: {diagnostic_exc}")
                 last_diagnostic = time.time()
