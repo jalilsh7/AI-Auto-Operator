@@ -33,7 +33,7 @@ HUMAN_CHECK_PATTERNS = [
 
 class OperatorWorker(threading.Thread):
     def __init__(self, mission, done_phrase, max_turns, interval_seconds, logger,
-                 resume=True, max_retries=3):
+                 resume=True, max_retries=3, conversation_url="https://chatgpt.com/"):
         super().__init__(daemon=True)
         self.mission = mission
         self.done_phrase = done_phrase
@@ -42,6 +42,7 @@ class OperatorWorker(threading.Thread):
         self.logger = logger
         self.resume = resume
         self.max_retries = max_retries
+        self.conversation_url = conversation_url
         self._stop_event = threading.Event()
         self._page = None
         self._confirm_event = threading.Event()
@@ -318,17 +319,25 @@ class OperatorWorker(threading.Thread):
                     raise RuntimeError("Google Chrome نصب‌شده پیدا نشد.")
                 profile_dir = str(Path("operator_chrome_profile").resolve())
                 port = "9222"
-                subprocess.Popen([chrome_exe, "--remote-debugging-port="+port, "--user-data-dir="+profile_dir, "--start-maximized", "https://chatgpt.com/"], close_fds=True)
+                subprocess.Popen([chrome_exe, "--remote-debugging-port="+port, "--user-data-dir="+profile_dir, "--start-maximized", self.conversation_url], close_fds=True)
                 time.sleep(3)
                 browser = p.chromium.connect_over_cdp("http://127.0.0.1:"+port)
                 context = browser.contexts[0]
                 page = context.pages[0] if context.pages else context.new_page()
                 self._page = page
-                self.log("در Chrome دستی وارد حساب شو، تأیید امنیتی را انجام بده و مکالمه موردنظر را باز کن.")
-                self.log("وقتی صفحه مکالمه و کادر پیام آماده شد، دکمه «تأیید صفحه و ادامه» را در برنامه بزن.")
+                self.log("لینک واردشده در Chrome باز شد. اگر لازم است وارد حساب شو و تأیید امنیتی را دستی انجام بده.")
+                self.log("منتظر آماده‌شدن صفحه گفت‌وگو و کادر پیام هستم...")
+                ready_notified = False
                 confirmed = False
                 wait_deadline = time.time() + 1800
                 while time.time() < wait_deadline and not self._stop_event.is_set():
+                    try:
+                        is_chat_url = "/c/" in page.url or "/g/" in page.url
+                        if is_chat_url and self._find_composer(page) is not None and not ready_notified:
+                            self.log("__PAGE_READY__")
+                            ready_notified = True
+                    except Exception:
+                        pass
                     if self._confirm_event.is_set():
                         confirmed = True
                         break
