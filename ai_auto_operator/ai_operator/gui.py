@@ -55,13 +55,6 @@ class App:
         self.chat_url.insert(0, "https://chatgpt.com/")
         ttk.Button(url_row, text="چسباندن لینک", command=self.paste_chat_url).pack(side="left", padx=(8, 0))
 
-        row = ttk.Frame(main)
-        row.pack(fill="x", pady=4)
-        ttk.Label(row, text="عبارت تشخیص پایان (اختیاری):").pack(side="left")
-        self.done_phrase = ttk.Entry(row)
-        self.done_phrase.pack(side="left", fill="x", expand=True, padx=8)
-        self.done_phrase.insert(0, "پروژه تکمیل شد")
-
         row2 = ttk.Frame(main)
         row2.pack(fill="x", pady=4)
         ttk.Label(row2, text="حداکثر ادامه خودکار:").pack(side="left")
@@ -161,7 +154,7 @@ class App:
         self.write_log(f"نشانی مکالمه: {chat_url}")
         self.worker = OperatorWorker(
             mission=mission,
-            done_phrase=self.done_phrase.get().strip(),
+            done_phrase="",
             max_turns=max_turns,
             interval_seconds=interval,
             logger=self.write_log,
