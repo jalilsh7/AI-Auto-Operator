@@ -3,6 +3,9 @@ import hashlib
 import threading
 import time
 import re
+import subprocess
+import shutil
+import os
 from pathlib import Path
 from datetime import datetime, timezone
 from playwright.sync_api import sync_playwright
@@ -41,10 +44,14 @@ class OperatorWorker(threading.Thread):
         self.max_retries = max_retries
         self._stop_event = threading.Event()
         self._page = None
+        self._confirm_event = threading.Event()
         self.mission_hash = hashlib.sha256(mission.encode("utf-8")).hexdigest()
 
     def stop(self):
         self._stop_event.set()
+
+    def confirm_page(self):
+        self._confirm_event.set()
 
     def log(self, text):
         self.logger(text)
@@ -300,39 +307,43 @@ class OperatorWorker(threading.Thread):
             prior = self._load_state()
             turn = int(prior.get("turn", 0)) if prior else 0
             with sync_playwright() as p:
-                self.log("Chrome با پروفایل اختصاصی اپراتور باز می‌شود...")
-                context = p.chromium.launch_persistent_context(
-                    user_data_dir="browser_profile",
-                    channel="chrome",
-                    headless=False,
-                    args=["--start-maximized"],
-                    viewport=None,
-                )
+                self.log("Chrome معمولی، بدون حالت اجرای خودکار مستقیم، باز می‌شود...")
+                chrome_candidates = [
+                    os.path.join(os.environ.get("PROGRAMFILES", r"C:\\Program Files"), "Google", "Chrome", "Application", "chrome.exe"),
+                    os.path.join(os.environ.get("PROGRAMFILES(X86)", r"C:\\Program Files (x86)"), "Google", "Chrome", "Application", "chrome.exe"),
+                    os.path.join(os.environ.get("LOCALAPPDATA", ""), "Google", "Chrome", "Application", "chrome.exe"),
+                ]
+                chrome_exe = next((x for x in chrome_candidates if os.path.isfile(x)), None)
+                if not chrome_exe:
+                    raise RuntimeError("Google Chrome نصب‌شده پیدا نشد.")
+                profile_dir = str(Path("operator_chrome_profile").resolve())
+                port = "9222"
+                subprocess.Popen([chrome_exe, "--remote-debugging-port="+port, "--user-data-dir="+profile_dir, "--start-maximized", "https://chatgpt.com/"], close_fds=True)
+                time.sleep(3)
+                browser = p.chromium.connect_over_cdp("http://127.0.0.1:"+port)
+                context = browser.contexts[0]
                 page = context.pages[0] if context.pages else context.new_page()
-                page.goto("https://chatgpt.com/", wait_until="domcontentloaded", timeout=60000)
                 self._page = page
-                self.log("اگر وارد حساب نیستی، همین پنجره Chrome را دستی وارد حساب کن. تا ۱۰ دقیقه منتظر می‌مانم.")
-                ready = False
-                login_deadline = time.time() + 600
-                while time.time() < login_deadline and not self._stop_event.is_set():
-                    try:
-                        if self._find_composer(page) is not None and not any(part in page.url.lower() for part in ("/auth/", "/login", "auth.openai.com")):
-                            ready = True
-                            break
-                    except Exception:
-                        pass
-                    time.sleep(2)
+                self.log("در Chrome دستی وارد حساب شو، تأیید امنیتی را انجام بده و مکالمه موردنظر را باز کن.")
+                self.log("وقتی صفحه مکالمه و کادر پیام آماده شد، دکمه «تأیید صفحه و ادامه» را در برنامه بزن.")
+                confirmed = False
+                wait_deadline = time.time() + 1800
+                while time.time() < wait_deadline and not self._stop_event.is_set():
+                    if self._confirm_event.is_set():
+                        confirmed = True
+                        break
+                    time.sleep(1)
                 if self._stop_event.is_set():
-                    context.close()
                     return
-                if not ready:
-                    self.log("ورود یا کادر پیام در مهلت ۱۰ دقیقه تأیید نشد؛ مرورگر را باز نگه می‌دارم و اجرا متوقف شد.")
-                    self._save_state(status="paused", error="Login not confirmed")
-                    while not self._stop_event.is_set():
-                        time.sleep(1)
-                    context.close()
+                if not confirmed:
+                    self.log("تأیید دستی تا ۳۰ دقیقه انجام نشد؛ اجرا متوقف شد.")
+                    self._save_state(status="paused", error="Manual page confirmation timed out")
                     return
-                self.log("صفحه ChatGPT آماده شد؛ مأموریت اجرا می‌شود.")
+                if self._find_composer(page) is None:
+                    self.log("کادر پیام در صفحه انتخاب‌شده پیدا نشد؛ صفحه را بررسی و دوباره اجرا کن.")
+                    self._save_state(status="paused", error="Composer not found after confirmation")
+                    return
+                self.log("صفحه موردنظر تأیید شد؛ مأموریت اجرا می‌شود.")
                 kind, message = self._detect_blocker(page)
                 if kind and kind != "login":
                     self.log(message)
