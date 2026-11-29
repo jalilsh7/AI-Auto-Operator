@@ -259,7 +259,21 @@ class OperatorWorker(threading.Thread):
                     phase = prior.get("phase", "unknown")
                     self.log(f"وضعیت قبلی پیدا شد؛ مرحله ثبت‌شده: {turn} | فاز={phase}.")
                     count, current_text = self._assistant_messages(page)
-                    if phase == "between_turns":
+                    if phase in (SendStatus.PREPARED.value, SendStatus.SENDING.value):
+                        pending = prior.get("pending_prompt") or "ادامه بده"
+                        _, latest_user = self._user_message_snapshot(page)
+                        if " ".join(latest_user.split()) == " ".join(pending.split()):
+                            self.log("ارسال قبلی در مکالمه ثبت شده؛ از ارسال مجدد جلوگیری و منتظر پاسخ می‌مانم.")
+                            self._save_state(phase=Phase.WAITING_FOR_RESPONSE.value, send_status=SendStatus.SENT.value)
+                            resume_result = self._wait_until_idle(
+                                page, count, (prior.get("last_answer") or "").strip()
+                            )
+                        else:
+                            resume_result = {
+                                "status": "unreadable", "text": "",
+                                "message": "وضعیت ارسال قبلی قطعی نیست و پیام در مکالمه تأیید نشد؛ برای جلوگیری از ارسال تکراری توقف شد."
+                            }
+                    elif phase == "between_turns":
                         saved_answer = (prior.get("last_answer") or "").strip()
                         if saved_answer:
                             self.log("پاسخ واقعی مرحله قبل بازیابی شد؛ ادامه از فاصله بین مراحل.")
@@ -307,9 +321,18 @@ class OperatorWorker(threading.Thread):
                         )
                     else:
                         initial = self.mission or "ادامه بده"
+                        self._save_state(
+                            turn=1, conversation_url=page.url, status="running",
+                            phase=SendStatus.PREPARED.value, send_status=SendStatus.PREPARED.value,
+                            pending_prompt=initial, last_answer="",
+                        )
+                        self._save_state(phase=SendStatus.SENDING.value, send_status=SendStatus.SENDING.value)
                         self._send(page, initial)
-                        self._save_state(turn=1, conversation_url=page.url, status="running",
-                                         phase="waiting_for_answer", last_answer="")
+                        self._save_state(
+                            turn=1, conversation_url=page.url, status="running",
+                            phase=Phase.WAITING_FOR_RESPONSE.value, send_status=SendStatus.SENT.value,
+                            pending_prompt=initial, last_answer="",
+                        )
                         result = self._wait_until_idle(page, count, previous_text)
                         turn = 1
                 elif resume_result is not None:
@@ -353,10 +376,20 @@ class OperatorWorker(threading.Thread):
                         break
 
                     count, previous_text = self._assistant_messages(page)
+                    next_turn = turn + 1
+                    self._save_state(
+                        turn=next_turn, conversation_url=page.url, status="running",
+                        phase=SendStatus.PREPARED.value, send_status=SendStatus.PREPARED.value,
+                        pending_prompt="ادامه بده", last_answer=answer[-12000:],
+                    )
+                    self._save_state(phase=SendStatus.SENDING.value, send_status=SendStatus.SENDING.value)
                     self._send(page, "ادامه بده")
-                    turn += 1
-                    self._save_state(turn=turn, conversation_url=page.url, status="running",
-                                     phase="waiting_for_answer", last_answer=answer[-12000:])
+                    turn = next_turn
+                    self._save_state(
+                        turn=turn, conversation_url=page.url, status="running",
+                        phase=Phase.WAITING_FOR_RESPONSE.value, send_status=SendStatus.SENT.value,
+                        pending_prompt="ادامه بده", last_answer=answer[-12000:],
+                    )
                     result = self._wait_until_idle(page, count, previous_text)
 
                 if self._stop_event.is_set():
