@@ -2,6 +2,10 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 import threading
 import queue
+import logging
+import os
+from pathlib import Path
+from datetime import datetime
 from .worker import OperatorWorker
 
 class App:
@@ -12,7 +16,18 @@ class App:
         self.root.minsize(650, 560)
         self.worker = None
         self.log_queue = queue.Queue()
+        self.log_dir = Path(__file__).resolve().parents[1] / "logs"
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        self.log_file = self.log_dir / "operator.log"
+        self.file_logger = logging.getLogger("ai_auto_operator")
+        self.file_logger.setLevel(logging.INFO)
+        self.file_logger.handlers.clear()
+        handler = logging.FileHandler(self.log_file, encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(message)s"))
+        self.file_logger.addHandler(handler)
+        self.file_logger.propagate = False
         self._build()
+        self.write_log("برنامه اجرا شد. فایل گزارش فعال است.")
 
     def _build(self):
         pad = {"padx": 12, "pady": 6}
@@ -72,6 +87,8 @@ class App:
         self.stop_btn.pack(side="left")
         self.confirm_btn = ttk.Button(buttons, text="تأیید صفحه و ادامه", command=self.confirm_page, state="disabled")
         self.confirm_btn.pack(side="left", padx=8)
+        ttk.Button(buttons, text="باز کردن فایل گزارش", command=self.open_log).pack(side="right")
+        ttk.Button(buttons, text="کپی گزارش", command=self.copy_log).pack(side="right", padx=8)
 
         ttk.Label(main, text="گزارش اجرا:").pack(anchor="w", pady=(8, 2))
         self.log = tk.Text(main, height=15, wrap="word", state="disabled", bg="#101820", fg="#e8eef2")
@@ -92,7 +109,27 @@ class App:
             messagebox.showwarning("کلیپ‌بورد خالی است", "ابتدا لینک را کپی کن و دوباره روی «چسباندن لینک» بزن.")
 
     def write_log(self, msg):
+        try:
+            self.file_logger.info(str(msg).replace("\\n", " | "))
+        except Exception:
+            pass
         self.log_queue.put(msg)
+
+    def open_log(self):
+        try:
+            os.startfile(str(self.log_file))
+        except Exception as exc:
+            messagebox.showerror("خطا", f"باز کردن فایل گزارش ممکن نشد: {exc}")
+
+    def copy_log(self):
+        try:
+            content = self.log_file.read_text(encoding="utf-8")
+            self.root.clipboard_clear()
+            self.root.clipboard_append(content)
+            self.write_log("گزارش کامل در کلیپ‌بورد کپی شد.")
+            messagebox.showinfo("کپی گزارش", "گزارش در کلیپ‌بورد کپی شد؛ می‌توانی اینجا بچسبانی.")
+        except Exception as exc:
+            messagebox.showerror("خطا", f"کپی گزارش ممکن نشد: {exc}")
 
     def start(self):
         if self.worker and self.worker.is_alive():
@@ -111,6 +148,10 @@ class App:
         except ValueError:
             messagebox.showerror("مقدار نامعتبر", "تعداد و فاصله زمانی باید عدد باشند.")
             return
+        self.write_log("=" * 50)
+        self.write_log(f"شروع اجرای جدید | Python={__import__('sys').version.split()[0]} | OS={__import__('platform').platform()}")
+        self.write_log(f"تنظیمات: max_turns={max_turns}, interval_seconds={interval}, resume={self.resume_var.get()}")
+        self.write_log(f"نشانی مکالمه: {chat_url}")
         self.worker = OperatorWorker(
             mission=mission,
             done_phrase=self.done_phrase.get().strip(),
