@@ -382,17 +382,42 @@ class OperatorWorker(threading.Thread):
                     context.close()
                     return
 
+                resume_result = None
                 if prior and prior.get("conversation_url") == page.url and prior.get("status") in ("running", "paused"):
                     self.log(f"وضعیت قبلی پیدا شد؛ مرحله ثبت‌شده: {turn}. ادامه از همین مکالمه.")
                     if prior.get("status") == "running":
-                        self.log("اجرای قبلی هنگام کار قطع شده بود؛ ابتدا وضعیت مکالمه بررسی می‌شود.")
+                        self.log("اجرای قبلی نیمه‌تمام بوده؛ فقط وجود پاسخ را بررسی می‌کنم، نه تطبیق متن آن با وضعیت ذخیره‌شده.")
                         count, current_text = self._assistant_messages(page)
-                        if current_text and current_text == prior.get("last_answer", ""):
-                            self.log("آخرین پاسخ تغییر نکرده؛ ادامه از مرحله بعد انجام می‌شود.")
+                        if current_text:
+                            if self._is_generating(page):
+                                self.log("پاسخ هنوز در حال تولید است؛ منتظر پایان آن می‌مانم.")
+                                resume_result = self._wait_until_idle(page, max(0, count - 1), "")
+                                if resume_result.get("status") != "completed":
+                                    self.log(resume_result.get("message", "پاسخ هنوز آماده ادامه نیست."))
+                                else:
+                                    count, current_text = self._assistant_messages(page)
+                                    self._send(page, "ادامه بده؛ از آخرین نقطه ادامه بده و کارهای انجام‌شده را تکرار نکن.")
+                                    turn += 1
+                                    self._save_state(turn=turn, conversation_url=page.url, status="running",
+                                                     last_answer=current_text[-12000:])
+                                    resume_result = self._wait_until_idle(page, count, current_text)
+                            else:
+                                self.log("پاسخ قبلی وجود دارد؛ درخواست «ادامه بده» بدون بررسی محتوای پاسخ ارسال می‌شود.")
+                                self._send(page, "ادامه بده؛ از آخرین نقطه ادامه بده و کارهای انجام‌شده را تکرار نکن.")
+                                turn += 1
+                                self._save_state(turn=turn, conversation_url=page.url, status="running",
+                                                 last_answer=current_text[-12000:])
+                                resume_result = self._wait_until_idle(page, count, current_text)
                         else:
-                            self.log("وضعیت پاسخ قبلی مبهم است؛ برای جلوگیری از پیام تکراری، اجرا متوقف شد.")
-                            context.close()
-                            return
+                            self.log("هنوز پاسخی از دستیار پیدا نشد؛ منتظر پاسخ می‌مانم و سپس ادامه می‌دهم.")
+                            resume_result = self._wait_until_idle(page, count, "")
+                            if resume_result.get("status") == "completed":
+                                count, current_text = self._assistant_messages(page)
+                                self._send(page, "ادامه بده؛ از آخرین نقطه ادامه بده و کارهای انجام‌شده را تکرار نکن.")
+                                turn += 1
+                                self._save_state(turn=turn, conversation_url=page.url, status="running",
+                                                 last_answer=current_text[-12000:])
+                                resume_result = self._wait_until_idle(page, count, current_text)
                 else:
                     turn = 0
                     self._save_state(turn=0, conversation_url=page.url, status="ready",
@@ -411,6 +436,8 @@ class OperatorWorker(threading.Thread):
                     self._save_state(turn=1, conversation_url=page.url, status="running", last_answer="")
                     result = self._wait_until_idle(page, count, previous_text)
                     turn = 1
+                elif resume_result is not None:
+                    result = resume_result
                 else:
                     result = {"status": "completed", "text": prior.get("last_answer", ""),
                               "message": "ادامه وضعیت ذخیره‌شده"}
