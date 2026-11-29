@@ -35,21 +35,50 @@ class ChatGPTClient:
         except Exception:
             return ""
 
-    def classify_blocker(self, text, url):
+    def visible_notices(self, page):
+        try:
+            return page.evaluate("""() => {
+                const selectors = [
+                    '[role="alert"]', '[aria-live="assertive"]',
+                    '[data-testid*="toast"]', '[data-testid*="error"]'
+                ];
+                const nodes = selectors.flatMap(s => [...document.querySelectorAll(s)]);
+                return [...new Set(nodes)]
+                    .filter(n => n.getClientRects().length || n.offsetHeight)
+                    .map(n => (n.innerText || n.textContent || '').trim())
+                    .filter(Boolean).join('\\n').toLowerCase();
+            }""") or ""
+        except Exception:
+            return ""
+
+    def has_human_challenge(self, page):
+        try:
+            return bool(page.locator(
+                'iframe[src*="captcha" i], iframe[title*="challenge" i], '
+                '[data-testid*="captcha" i], [class*="captcha" i]'
+            ).count())
+        except Exception:
+            return False
+
+    def classify_blocker(self, text, url, human_challenge=False):
         text = (text or "").lower()
         url = (url or "").lower()
-        if any(p in text for p in self.HUMAN_PATTERNS):
+        if human_challenge or any(p in text for p in self.HUMAN_PATTERNS):
             return "human_check", "تأیید امنیتی/CAPTCHA دیده شد؛ اقدام دستی لازم است."
-        if any(p in text for p in self.RATE_LIMIT_PATTERNS):
-            return "rate_limit", "احتمالاً محدودیت مصرف یا سقف پیام حساب فعال شده است."
         if any(part in url for part in ("/auth/", "/login", "auth.openai.com")) or any(p in text for p in self.AUTH_PATTERNS):
             return "login", "نشست ورود معتبر نیست؛ در مرورگر وارد حساب شو."
+        if any(p in text for p in self.RATE_LIMIT_PATTERNS):
+            return "rate_limit", "احتمالاً محدودیت مصرف یا سقف پیام حساب فعال شده است."
         if any(p in text for p in self.NETWORK_PATTERNS):
             return "network", "پیام خطای شبکه یا خطای موقت صفحه شناسایی شد."
         return None, None
 
     def detect_blocker(self, page):
-        return self.classify_blocker(self.body_text(page), page.url)
+        composer = self.find_composer(page)
+        notice = self.visible_notices(page)
+        if not notice and composer is None:
+            notice = self.body_text(page)
+        return self.classify_blocker(notice, page.url, self.has_human_challenge(page))
 
     def find_composer(self, page):
         selectors = (
@@ -130,8 +159,11 @@ class ChatGPTClient:
         assistant_count, assistant_text = self.assistant_messages(page)
         user_count, user_text = self.user_message_snapshot(page)
         generating = self.is_generating(page)
-        blocker, _ = self.classify_blocker(body, url)
-        context_full = "context window full" in body
+        notice = self.visible_notices(page)
+        if not notice and composer is None:
+            notice = body
+        blocker, _ = self.classify_blocker(notice, url, self.has_human_challenge(page))
+        context_full = self.is_context_full(page)
         return PageObservation(
             url=url,
             composer_visible=bool(composer and composer.is_visible()),
@@ -209,9 +241,18 @@ class ChatGPTClient:
             return ""
 
     def is_context_full(self, page):
-        return "context window full" in self.body_text(page)
+        if "context window full" not in self.body_text(page):
+            return False
+        try:
+            button = page.get_by_role("button", name=re.compile(r"^New chat$", re.I))
+            return any(button.nth(i).is_visible() and button.nth(i).is_enabled()
+                       for i in range(button.count()))
+        except Exception:
+            return False
 
     def click_new_chat(self, page):
+        if "context window full" not in self.body_text(page):
+            return False
         button = page.get_by_role("button", name=re.compile(r"^New chat$", re.I))
         for index in range(button.count()):
             item = button.nth(index)
