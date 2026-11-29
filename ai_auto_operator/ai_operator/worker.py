@@ -1,14 +1,8 @@
-import json
 import hashlib
 import threading
 import time
-import re
-import subprocess
-import shutil
-import os
 import traceback
 from pathlib import Path
-from datetime import datetime, timezone
 from playwright.sync_api import sync_playwright
 
 from .browser import BrowserManager
@@ -17,25 +11,6 @@ from .state import StateStore
 from .models import Phase, RunStateMachine
 
 STATE_FILE = Path(__file__).resolve().parents[1] / "operator_state.json"
-
-RATE_LIMIT_PATTERNS = [
-    "you've reached your limit", "you have reached your limit",
-    "message limit", "try again later", "too many requests",
-    "usage limit", "limit reached", "محدودیت استفاده",
-    "به محدودیت", "بعداً دوباره", "بعدا دوباره",
-]
-NETWORK_PATTERNS = [
-    "network error", "connection lost", "connection error",
-    "something went wrong", "مشکل در اتصال", "خطای شبکه",
-    "اتصال قطع", "مشکلی پیش آمد",
-]
-AUTH_PATTERNS = [
-    "session expired", "your session has expired", "نشست شما منقضی",
-]
-HUMAN_CHECK_PATTERNS = [
-    "verify you are human", "captcha", "security check",
-    "تأیید کنید انسان هستید", "تایید کنید انسان هستید",
-]
 
 class OperatorWorker(threading.Thread):
     def __init__(self, mission, done_phrase, max_turns, interval_seconds, logger,
@@ -100,6 +75,8 @@ class OperatorWorker(threading.Thread):
         return self.chat.user_message_snapshot(page)
 
     def _send(self, page, text):
+        if self.state_machine.current != Phase.READY_TO_SEND:
+            self._transition(Phase.READY_TO_SEND)
         self._transition(Phase.SENDING)
         receipt = self.chat.send(page, text)
         self._transition(Phase.WAITING_FOR_RESPONSE)
@@ -275,6 +252,7 @@ class OperatorWorker(threading.Thread):
                 self.log("صفحه به‌صورت خودکار آماده تشخیص داده شد؛ اجرای مأموریت آغاز می‌شود.")
                 kind, message = self._detect_blocker(page)
                 if kind and kind != "login":
+                    self._transition(Phase.BLOCKED)
                     self.log(message)
                     self._save_state(status="paused", error=message)
                     while not self._stop_event.is_set():
