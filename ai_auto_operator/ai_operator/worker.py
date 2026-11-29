@@ -378,68 +378,82 @@ class OperatorWorker(threading.Thread):
             time.sleep(2)
         return False, "خلاصه در گفت‌وگوی جدید تأیید نشد؛ توقف ایمن."
 
-    def _wait_until_idle(self, page, previous_count, previous_text="", timeout=900):
+    def _wait_until_idle(self, page, previous_count, previous_text="", timeout=900, allow_existing=False):
+        """
+        Wait for a real generation cycle to finish. Do not inspect answer meaning:
+        only observe generation state and whether the rendered response stops changing.
+        """
         self.log("__LIVE_CLEAR__")
-        self.log("در حال تشخیص وضعیت پاسخ...")
+        self.log("منتظر پایان تولید پاسخ ChatGPT هستم...")
         deadline = time.time() + timeout
-        saw_new = False
+        saw_generation = bool(allow_existing)
         last_text = ""
         stable_since = None
         last_diagnostic = 0
         last_live_text = None
         last_live_emit = 0
+
         while time.time() < deadline and not self._stop_event.is_set():
-            if time.time() - last_diagnostic >= 30:
-                try:
-                    title = page.title()
-                    count_now, text_now = self._assistant_messages(page)
-                    self.log(
-                        f"وضعیت تشخیصی | url={page.url} | title={title[:120]} | "
-                        f"composer={self._find_composer(page) is not None} | "
-                        f"assistant_messages={count_now} | last_message_chars={len(text_now)} | "
-                        f"generating={self._is_generating(page)}"
-                    )
-                    if count_now == 0:
-                        self.log(f"ساختار DOM پیام‌ها: {self._message_dom_diagnostics(page)}")
-                except Exception as diagnostic_exc:
-                    self.log(f"خطا در ثبت وضعیت تشخیصی: {diagnostic_exc}")
-                last_diagnostic = time.time()
             if self._is_context_full(page):
                 return {"status": "context_full", "message": "Context window full", "text": ""}
             kind, message = self._detect_blocker(page)
             if kind:
                 return {"status": kind, "message": message, "text": ""}
-            count, text = self._assistant_messages(page)
-            generating = self._is_generating(page)
 
-            # Push incremental text to the GUI while ChatGPT is generating.
-            # Throttle UI updates but emit immediately when the text changes.
-            live_text = text or self._live_answer_text(page)
+            generating = self._is_generating(page)
+            if generating:
+                saw_generation = True
+
+            count, assistant_text = self._assistant_messages(page)
+            live_text = self._live_answer_text(page)
+            display_text = assistant_text or live_text
+
             now = time.time()
             if live_text and live_text != last_live_text and now - last_live_emit >= 0.35:
                 self.log("__LIVE_TEXT__" + live_text)
                 last_live_text = live_text
                 last_live_emit = now
 
-            # Some ChatGPT layouts change their message DOM attributes. Detect a
-            # new answer by either its message count or a changed final message.
-            if count > previous_count or (text and text != previous_text):
-                saw_new = True
+            if now - last_diagnostic >= 30:
+                try:
+                    self.log(
+                        f"وضعیت تشخیصی | generating={generating} | "
+                        f"assistant_messages={count} | assistant_chars={len(assistant_text)} | "
+                        f"live_chars={len(live_text)} | generation_seen={saw_generation}"
+                    )
+                except Exception:
+                    pass
+                last_diagnostic = now
 
-            # On resume, an existing answer is eligible only when the caller
-            # explicitly supplies an empty baseline. Fresh turns still require change.
-            answer_is_eligible = bool(text) and (saw_new or (previous_count == 0 and not previous_text))
-            if answer_is_eligible:
-                if text != last_text:
-                    last_text = text
-                    stable_since = time.time()
-                elif not generating and stable_since and time.time() - stable_since >= 12:
-                    return {"status": "completed", "message": "پاسخ پایان یافته و متن ثابت مانده است.", "text": text}
+            # A response is complete only after generation was actually observed
+            # (or a known, different answer was recovered on resume), and the
+            # rendered response remains unchanged with generation stopped.
+            changed_from_previous = bool(display_text) and (
+                display_text != previous_text if previous_text else bool(assistant_text or live_text)
+            )
+            if saw_generation and changed_from_previous and display_text:
+                if display_text != last_text:
+                    last_text = display_text
+                    stable_since = now
+                elif not generating and stable_since and now - stable_since >= 15:
+                    return {
+                        "status": "completed",
+                        "message": "تولید پاسخ متوقف شده و متن برای ۱۵ ثانیه ثابت مانده است.",
+                        "text": display_text,
+                    }
+            else:
+                if generating:
+                    stable_since = None
+
             time.sleep(2)
 
         if self._stop_event.is_set():
             return {"status": "stopped", "message": "توقف دستی", "text": ""}
-        return {"status": "timeout", "message": "تشخیص پاسخ بیش از ۱۵ دقیقه طول کشید؛ متن فعلی حفظ شد و اجرای خودکار متوقف می‌شود.", "text": ""}
+        return {
+            "status": "timeout",
+            "message": "پایان پاسخ قابل تأیید نشد؛ برای جلوگیری از ارسال ادامه وسط پاسخ، اجرا متوقف شد.",
+            "text": "",
+        }
 
     def _retry_network(self, page):
         for attempt in range(1, self.max_retries + 1):
@@ -536,11 +550,24 @@ class OperatorWorker(threading.Thread):
                                              "message": "پاسخ ذخیره‌شده خالی است؛ مرحله تکمیل‌شده محسوب نمی‌شود."}
                     else:
                         self.log("اجرای قبلی هنگام انتظار برای پاسخ متوقف شده؛ متن واقعی مکالمه بررسی می‌شود.")
-                        if self._is_generating(page):
-                            self.log("ChatGPT هنوز در حال تولید پاسخ است؛ منتظر پایان تولید می‌مانم.")
-                        resume_result = self._wait_until_idle(
-                            page, max(0, count - 1) if current_text else count, ""
-                        )
+                        generating_now = self._is_generating(page)
+                        saved_previous = (prior.get("last_answer") or "").strip()
+                        recoverable_answer = bool(current_text.strip() and current_text.strip() != saved_previous)
+                        if generating_now:
+                            self.log("ChatGPT هنوز در حال تولید پاسخ است؛ فقط منتظر پایان تولید می‌مانم.")
+                            resume_result = self._wait_until_idle(
+                                page, max(0, count - 1) if current_text else count, "",
+                            )
+                        elif recoverable_answer:
+                            self.log("پاسخ جدید نسبت به وضعیت ذخیره‌شده پیدا شد؛ ثابت‌ماندن آن را بررسی می‌کنم.")
+                            resume_result = self._wait_until_idle(
+                                page, max(0, count - 1), saved_previous, allow_existing=True
+                            )
+                        else:
+                            resume_result = {
+                                "status": "unreadable", "text": "",
+                                "message": "پس از اجرای مجدد، پاسخ جدید قابل تشخیص نیست؛ برای جلوگیری از ارسال تکراری یا اعلام پایان اشتباه، اجرا متوقف شد."
+                            }
                         if resume_result.get("status") != "completed":
                             self.log(resume_result.get("message", "پاسخ هنوز قابل تأیید نیست."))
                 else:
@@ -548,13 +575,7 @@ class OperatorWorker(threading.Thread):
                     self._save_state(turn=0, conversation_url=page.url, status="ready",
                                      phase="ready", mission_preview=self.mission[:300], last_answer="")
                 if turn == 0:
-                    initial = (
-                        self.mission + "\n\n"
-                        "پس از پایان هر بخش، بدون انتظار برای تأیید غیرضروری، بخش بعدی را اجرا کن. "
-                        "اگر مانع واقعی یا تصمیم حیاتی وجود داشت توقف کن. "
-                        "برای اعلام پایان قطعی، عبارت «" +
-                        (self.done_phrase or "مأموریت تکمیل شد") + "» را بنویس."
-                    )
+                    initial = self.mission
                     count, previous_text = self._assistant_messages(page)
                     self._send(page, initial)
                     self._save_state(turn=1, conversation_url=page.url, status="running",
@@ -598,10 +619,6 @@ class OperatorWorker(threading.Thread):
                     self._save_state(turn=turn, conversation_url=page.url, status="paused",
                                      phase="between_turns", last_answer=answer[-12000:])
                     self.log(f"مرحله {turn} تمام شد.")
-                    if self.done_phrase and self.done_phrase in answer:
-                        self.log("عبارت پایان در پاسخ دیده شد؛ مأموریت خاتمه یافت.")
-                        self._save_state(status="completed")
-                        break
                     if turn >= self.max_turns:
                         self.log("به سقف مراحل این اجرا رسیدیم؛ وضعیت ذخیره شد.")
                         break
