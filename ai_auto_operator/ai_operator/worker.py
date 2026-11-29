@@ -14,7 +14,7 @@ from playwright.sync_api import sync_playwright
 from .browser import BrowserManager
 from .chatgpt import ChatGPTClient
 from .state import StateStore
-from .models import Phase
+from .models import Phase, RunStateMachine
 
 STATE_FILE = Path(__file__).resolve().parents[1] / "operator_state.json"
 
@@ -55,12 +55,19 @@ class OperatorWorker(threading.Thread):
         self.state_store = StateStore(STATE_FILE)
         self.chat = ChatGPTClient(logger=self.log, stop_event=self._stop_event)
         self.browser_manager = None
+        self.state_machine = RunStateMachine()
 
     def stop(self):
         self._stop_event.set()
 
     def log(self, text):
         self.logger(text)
+
+    def _transition(self, target):
+        current = self.state_machine.transition(target)
+        self._save_state(runtime_state=current.value)
+        self.log(f"وضعیت اپراتور: {current.value}")
+        return current
 
     def _load_state(self):
         return self.state_store.load(self.mission_hash)
@@ -93,7 +100,9 @@ class OperatorWorker(threading.Thread):
         return self.chat.user_message_snapshot(page)
 
     def _send(self, page, text):
+        self._transition(Phase.SENDING)
         receipt = self.chat.send(page, text)
+        self._transition(Phase.WAITING_FOR_RESPONSE)
         self.log(
             f"ارسال پیام تأیید شد؛ تعداد پیام‌های کاربر {receipt.user_count_before} به "
             f"{receipt.user_count_after} رسید."
@@ -104,6 +113,7 @@ class OperatorWorker(threading.Thread):
         return self.chat.is_context_full(page)
 
     def _handle_context_full(self, page, turn):
+        self._transition(Phase.CONTEXT_ROLLOVER)
         old_url = page.url
         if not self._is_context_full(page):
             return False, "عبارت Context window full پیدا نشد."
@@ -118,6 +128,7 @@ class OperatorWorker(threading.Thread):
             # A different conversation URL is required; disappearance of the
             # banner alone is not evidence that rollover succeeded.
             if page.url != old_url and observation.ready_for_input:
+                self._transition(Phase.READY_TO_SEND)
                 next_turn = turn + 1
                 self._save_state(
                     turn=next_turn, status="running", conversation_url=page.url,
@@ -140,6 +151,7 @@ class OperatorWorker(threading.Thread):
 
     def _wait_until_idle(self, page, previous_count, previous_text="", timeout=None, allow_existing=False):
         """Poll a consolidated page observation until a new assistant answer is complete."""
+        self._transition(Phase.WAITING_FOR_RESPONSE)
         self.log("__LIVE_CLEAR__")
         self.log("پایش وضعیت هر ۲ ثانیه؛ بدون زمان‌بندی ثابت بین پیام‌ها.")
         last_text = ""
@@ -151,9 +163,12 @@ class OperatorWorker(threading.Thread):
         while not self._stop_event.is_set():
             observation = self.chat.observe(page)
             if observation.context_full:
+                self._transition(Phase.CONTEXT_ROLLOVER)
                 return {"status": "context_full", "message": "Context window full", "text": ""}
             if observation.blocker:
                 _, message = self._detect_blocker(page)
+                if observation.blocker != "network":
+                    self._transition(Phase.BLOCKED)
                 return {"status": observation.blocker, "message": message or observation.blocker, "text": ""}
 
             assistant_text = (observation.assistant_text or "").strip()
@@ -178,6 +193,7 @@ class OperatorWorker(threading.Thread):
                     stable_polls = 1
 
                 if observation.ready_for_input and stable_polls >= 3:
+                    self._transition(Phase.READY_TO_SEND)
                     return {
                         "status": "completed",
                         "message": "پاسخ دستیار ثابت است و صفحه آماده دریافت پیام بعدی است.",
@@ -197,6 +213,7 @@ class OperatorWorker(threading.Thread):
                 last_diagnostic = now
             time.sleep(2)
 
+        self._transition(Phase.STOPPED)
         return {"status": "stopped", "message": "توقف دستی", "text": ""}
 
     def _retry_network(self, page):
@@ -222,6 +239,7 @@ class OperatorWorker(threading.Thread):
             prior = self._load_state()
             turn = int(prior.get("turn", 0)) if prior else 0
             with sync_playwright() as p:
+                self._transition(Phase.WAITING_FOR_PAGE)
                 self.log("Chrome با مدیریت اتصال و بررسی آمادگی CDP باز می‌شود...")
                 self.browser_manager = BrowserManager(
                     profile_dir=Path(__file__).resolve().parents[1] / "operator_chrome_profile",
@@ -253,6 +271,7 @@ class OperatorWorker(threading.Thread):
                         time.sleep(1)
                 if self._stop_event.is_set():
                     return
+                self._transition(Phase.INSPECTING)
                 self.log("صفحه به‌صورت خودکار آماده تشخیص داده شد؛ اجرای مأموریت آغاز می‌شود.")
                 kind, message = self._detect_blocker(page)
                 if kind and kind != "login":
@@ -409,6 +428,7 @@ class OperatorWorker(threading.Thread):
                     result = self._wait_until_idle(page, count, previous_text)
 
                 if self._stop_event.is_set():
+                    self._transition(Phase.STOPPED)
                     self._save_state(status="paused", turn=turn, conversation_url=page.url)
                     self.log("توقف دستی ثبت شد؛ وضعیت برای اجرای بعدی ذخیره شد.")
                 self.log("اپراتور در حالت پایش باقی می‌ماند؛ برای توقف از دکمه توقف استفاده کن.")
@@ -416,6 +436,10 @@ class OperatorWorker(threading.Thread):
                     time.sleep(1)
                 self.browser_manager.close()
         except Exception as exc:
+            try:
+                self._transition(Phase.ERROR)
+            except Exception:
+                pass
             self.log(f"خطای اجرایی: {exc}")
             self.log("جزئیات فنی خطا:\\n" + traceback.format_exc())
             try:
