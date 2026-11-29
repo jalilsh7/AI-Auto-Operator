@@ -27,6 +27,7 @@ class OperatorWorker(threading.Thread):
         self.chat = ChatGPTClient(logger=self.log, stop_event=self._stop_event)
         self.browser_manager = None
         self.state_machine = RunStateMachine()
+        self._last_send_baseline = (0, "")
 
     def stop(self):
         self._stop_event.set()
@@ -71,6 +72,9 @@ class OperatorWorker(threading.Thread):
         return self.chat.user_message_snapshot(page)
 
     def _send(self, page, text):
+        # Capture the conversation baseline before clicking Send. A very fast
+        # assistant reply must never be mistaken for old content.
+        self._last_send_baseline = self._assistant_messages(page)
         if self.state_machine.current != Phase.READY_TO_SEND:
             self._transition(Phase.READY_TO_SEND)
         self._transition(Phase.SENDING)
@@ -365,13 +369,15 @@ class OperatorWorker(threading.Thread):
                             self._save_state(status="paused", context_transfer="failed", turn=turn, conversation_url=page.url)
                             break
                         turn += 1
-                        count, previous_text = self._assistant_messages(page)
+                        count, previous_text = self._last_send_baseline
                         result = self._wait_until_idle(page, count, previous_text)
                         continue
                     if result["status"] == "network":
                         if self._retry_network(page):
-                            count, previous_text = self._assistant_messages(page)
-                            result = self._wait_until_idle(page, max(0, count - 1), previous_text)
+                            count, _ = self._assistant_messages(page)
+                            saved = self._load_state() or {}
+                            previous_text = (saved.get("last_answer") or "").strip()
+                            result = self._wait_until_idle(page, count, previous_text)
                             continue
                         self._transition(Phase.BLOCKED)
                         self.log("بازیابی شبکه موفق نبود؛ توقف ایمن.")
