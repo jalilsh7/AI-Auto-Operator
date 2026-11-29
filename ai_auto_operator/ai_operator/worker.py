@@ -149,21 +149,53 @@ class OperatorWorker(threading.Thread):
                 return int(data.get("count") or 1), data["text"]
         except Exception as exc:
             self.log(f"خواندن پیام دستیار از DOM ناموفق بود: {exc}")
-        # Strict fallbacks only. Generic main/article text is intentionally excluded.
+        # ChatGPT occasionally removes role/testid attributes from its rendered
+        # conversation. Markdown/prose containers are a safer fallback than the
+        # entire main element, which also contains the user's prompt.
         for selector in ('[data-message-author-role="assistant"] .markdown',
                          '[data-message-author-role="assistant"]',
-                         '[data-testid*="assistant"] .markdown'):
+                         '[data-testid*="assistant"] .markdown',
+                         'main .markdown', 'main [class*="markdown"]',
+                         'main [class*="prose"]'):
             try:
                 loc = page.locator(selector)
-                for i in range(loc.count() - 1, -1, -1):
+                visible_texts = []
+                for i in range(loc.count()):
                     item = loc.nth(i)
                     if item.is_visible():
-                        value = item.inner_text(timeout=2000).strip()
-                        if value:
-                            return loc.count(), value
+                        value = item.inner_text(timeout=1500).strip()
+                        if value and (not visible_texts or value != visible_texts[-1]):
+                            visible_texts.append(value)
+                if visible_texts:
+                    return len(visible_texts), visible_texts[-1]
             except Exception:
                 continue
         return 0, ""
+
+    def _live_answer_text(self, page):
+        """Best-effort live snapshot of the latest rendered assistant markdown."""
+        try:
+            return page.evaluate("""() => {
+                const visible = el => !!(el && (el.getClientRects().length || el.offsetHeight));
+                const clean = el => (el.innerText || el.textContent || '').replace(/\\u00a0/g, ' ').trim();
+                const selectors = [
+                    '[data-message-author-role="assistant"] .markdown',
+                    '[data-message-author-role="assistant"]',
+                    'main .markdown',
+                    'main [class*="markdown"]',
+                    'main [class*="prose"]'
+                ];
+                for (const selector of selectors) {
+                    const nodes = [...document.querySelectorAll(selector)].filter(visible);
+                    for (let i = nodes.length - 1; i >= 0; i--) {
+                        const text = clean(nodes[i]);
+                        if (text) return text;
+                    }
+                }
+                return '';
+            }""") or ""
+        except Exception:
+            return ""
 
     def _message_dom_diagnostics(self, page):
         try:
@@ -339,6 +371,8 @@ class OperatorWorker(threading.Thread):
         last_text = ""
         stable_since = None
         last_diagnostic = 0
+        last_live_text = None
+        last_live_emit = 0
         while time.time() < deadline and not self._stop_event.is_set():
             if time.time() - last_diagnostic >= 30:
                 try:
@@ -362,6 +396,15 @@ class OperatorWorker(threading.Thread):
                 return {"status": kind, "message": message, "text": ""}
             count, text = self._assistant_messages(page)
             generating = self._is_generating(page)
+
+            # Push incremental text to the GUI while ChatGPT is generating.
+            # Throttle UI updates but emit immediately when the text changes.
+            live_text = text or self._live_answer_text(page)
+            now = time.time()
+            if live_text and live_text != last_live_text and now - last_live_emit >= 0.35:
+                self.log("__LIVE_TEXT__" + live_text)
+                last_live_text = live_text
+                last_live_emit = now
 
             # Some ChatGPT layouts change their message DOM attributes. Detect a
             # new answer by either its message count or a changed final message.
