@@ -3,7 +3,6 @@ from tkinter import ttk, messagebox
 import threading
 import queue
 import logging
-from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 from .worker import OperatorWorker
@@ -22,20 +21,41 @@ class App:
         self.log_dir = Path(__file__).resolve().parents[1] / "logs"
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self.log_file = self.log_dir / "operator.log"
+        self.previous_log_file = self.log_dir / "operator.previous.log"
         self.file_logger = logging.getLogger("ai_auto_operator")
         self.file_logger.setLevel(logging.INFO)
-        self.file_logger.handlers.clear()
-        for old_handler in self.file_logger.handlers[:]:
-            old_handler.close()
-            self.file_logger.removeHandler(old_handler)
-        handler = RotatingFileHandler(
-            self.log_file, maxBytes=2 * 1024 * 1024, backupCount=3, encoding="utf-8"
-        )
-        handler.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(message)s"))
-        self.file_logger.addHandler(handler)
         self.file_logger.propagate = False
+        self._reset_file_logger()
+
         self._build()
         self.write_log("برنامه اجرا شد. فایل گزارش فعال است.")
+
+    def _reset_file_logger(self):
+        for old_handler in self.file_logger.handlers[:]:
+            self.file_logger.removeHandler(old_handler)
+            old_handler.flush()
+            old_handler.close()
+        handler = logging.FileHandler(self.log_file, mode="a", encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(message)s"))
+        self.file_logger.addHandler(handler)
+
+    def _begin_run_log(self):
+        # Keep exactly the current and immediately previous execution logs.
+        for old_handler in self.file_logger.handlers[:]:
+            self.file_logger.removeHandler(old_handler)
+            old_handler.flush()
+            old_handler.close()
+        try:
+            if self.previous_log_file.exists():
+                self.previous_log_file.unlink()
+            if self.log_file.exists():
+                os.replace(self.log_file, self.previous_log_file)
+        except OSError as exc:
+            # Do not prevent the operator from starting if log rotation fails.
+            self.log_queue.put(f"هشدار: چرخش فایل گزارش انجام نشد: {exc}")
+        handler = logging.FileHandler(self.log_file, mode="w", encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(message)s"))
+        self.file_logger.addHandler(handler)
 
     def _build(self):
         pad = {"padx": 12, "pady": 6}
@@ -137,6 +157,7 @@ class App:
         if not mission:
             messagebox.showwarning("دستور لازم است", "متن مأموریت را وارد کن.")
             return
+        self._begin_run_log()
         self.write_log("=" * 50)
         self.write_log(f"شروع اجرای جدید | Python={__import__('sys').version.split()[0]} | OS={__import__('platform').platform()}")
         self.write_log(f"نشانی مکالمه: {chat_url}")
