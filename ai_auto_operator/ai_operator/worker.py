@@ -239,7 +239,7 @@ class OperatorWorker(threading.Thread):
             turn = int(prior.get("turn", 0)) if prior else 0
             with sync_playwright() as p:
                 self._transition(Phase.WAITING_FOR_PAGE)
-                self.log("Chrome با مدیریت اتصال و بررسی آمادگی CDP باز می‌شود...")
+                self.log("در حال اتصال به Chrome بازِ فعلی از طریق CDP هستم؛ تب جدیدی برای مکالمه باز می‌شود...")
                 self.browser_manager = BrowserManager(
                     profile_dir=Path(__file__).resolve().parents[1] / "operator_chrome_profile",
                     port=9222,
@@ -248,7 +248,7 @@ class OperatorWorker(threading.Thread):
                 page = self.browser_manager.connect(p, self.conversation_url)
                 context = self.browser_manager.context
                 self._page = page
-                self.log("لینک در Chrome باز شد؛ پس از ورود دستی، اپراتور صفحه آماده را خودکار تشخیص می‌دهد.")
+                self.log("مکالمه در تب جدید Chrome فعلی باز شد؛ تب‌ها و پنجره‌های قبلی دست‌نخورده می‌مانند.")
                 self.log("منتظر صفحه مکالمه و آماده‌شدن کادر پیام هستم؛ نیازی به تأیید دستی نیست...")
                 ready_notified = False
                 while not self._stop_event.is_set():
