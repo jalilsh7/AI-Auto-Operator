@@ -232,8 +232,13 @@ class ChatGPTClient:
                 for index in range(loc.count() - 1, -1, -1):
                     button = loc.nth(index)
                     if button.is_visible() and button.is_enabled():
-                        button.click(timeout=5000)
+                        # Mark the attempt before invoking Playwright: a timeout
+                        # can happen after the browser has already dispatched the click.
                         clicked = True
+                        try:
+                            button.click(timeout=5000)
+                        except Exception as exc:
+                            self.log(f"کلیک ارسال نتیجه قطعی نداد؛ فقط وضعیت ثبت پیام بررسی می‌شود: {exc}")
                         break
             except Exception:
                 continue
