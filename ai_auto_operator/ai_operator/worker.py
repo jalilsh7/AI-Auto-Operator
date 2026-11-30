@@ -140,6 +140,13 @@ class OperatorWorker(threading.Thread):
                     self._transition(Phase.WAITING_FOR_RESPONSE)
                     return True
 
+                # A response stream starting after submission proves acceptance,
+                # even if the transcript selector missed the new user-message row.
+                if self._is_generating(page):
+                    self.log("پاسخ ChatGPT پس از تلاش ارسال شروع شده است؛ ارسال پذیرفته شد و از ارسال تکراری جلوگیری می‌کنم.")
+                    self._transition(Phase.WAITING_FOR_RESPONSE)
+                    return True
+
                 blocker, message = self.chat.detect_blocker(page)
                 if blocker:
                     self._transition(Phase.BLOCKED)
