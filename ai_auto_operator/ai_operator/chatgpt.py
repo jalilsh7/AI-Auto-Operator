@@ -248,9 +248,9 @@ class ChatGPTClient:
             if clicked:
                 break
 
-        # Never press Enter after a successful click attempt: the click may still
-        # be in flight, and a second submission could duplicate the prompt.
-        # Enter is used only when no send control was found at all.
+        # Prefer the visible Send control. If it leaves the exact draft untouched,
+        # a guarded single Enter fallback is allowed below; ambiguous states are
+        # never retried, to prevent duplicate prompts.
         fallback_used = False
         # If the click did not submit, allow one guarded Enter fallback. We only
         # do this when the exact draft is still in the composer, the user-message
