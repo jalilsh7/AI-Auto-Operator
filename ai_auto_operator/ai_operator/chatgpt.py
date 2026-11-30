@@ -213,9 +213,11 @@ class ChatGPTClient:
                     value = current.inner_text(timeout=500) if current else "pending"
                 except Exception:
                     value = "pending"
+            # The conversation's user-message record is the authoritative
+            # receipt. Composer clearing can lag or behave differently across
+            # ChatGPT composer variants, so do not require it to be empty.
             if (current_count > before_count
-                    and self._clean(latest) == expected
-                    and not (value or "").strip()):
+                    and self._clean(latest) == expected):
                 return SendReceipt(
                     text=text,
                     user_count_before=before_count,
