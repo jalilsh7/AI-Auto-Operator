@@ -82,7 +82,17 @@ class App:
         self.resume_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(main, text="بازیابی وضعیت اجرای قبلی همین مأموریت", variable=self.resume_var).pack(anchor="w", pady=3)
 
-        ttk.Label(main, text="روش استفاده: لینک مکالمه را وارد کن و شروع را بزن. پس از ورود به حساب، اپراتور صفحه را خودکار تشخیص می‌دهد و بدون تأیید دستی ادامه می‌دهد. پایش وضعیت هر ۲ ثانیه انجام می‌شود و بین پیام‌ها تأخیر ثابت وجود ندارد.",
+        interval_row = ttk.Frame(main)
+        interval_row.pack(fill="x", pady=(4, 2))
+        ttk.Label(interval_row, text="فاصله بررسی آمادگی صفحه (ثانیه):").pack(side="left")
+        self.check_interval_var = tk.StringVar(value="60")
+        self.check_interval_entry = ttk.Spinbox(
+            interval_row, from_=1, to=3600, increment=1,
+            textvariable=self.check_interval_var, width=8
+        )
+        self.check_interval_entry.pack(side="left", padx=8)
+
+        ttk.Label(main, text="روش استفاده: لینک مکالمه را وارد کن و شروع را بزن. پس از پایان پاسخ، اپراتور طبق فاصله تنظیم‌شده بررسی می‌کند؛ فقط وقتی صفحه آماده دریافت پیام باشد، ادامه را می‌فرستد.",
                   wraplength=700).pack(anchor="w", pady=8)
 
         buttons = ttk.Frame(main)
@@ -161,11 +171,19 @@ class App:
         self.write_log("=" * 50)
         self.write_log(f"شروع اجرای جدید | Python={__import__('sys').version.split()[0]} | OS={__import__('platform').platform()}")
         self.write_log(f"نشانی مکالمه: {chat_url}")
+        try:
+            check_interval_seconds = int(self.check_interval_var.get())
+            if not 1 <= check_interval_seconds <= 3600:
+                raise ValueError
+        except ValueError:
+            messagebox.showwarning("فاصله نامعتبر", "فاصله بررسی باید عددی بین ۱ تا ۳۶۰۰ ثانیه باشد.")
+            return
         self.worker = OperatorWorker(
             mission=mission,
             logger=self.write_log,
             resume=self.resume_var.get(),
             conversation_url=chat_url,
+            check_interval_seconds=check_interval_seconds,
         )
         self.worker.start()
         self.start_btn.configure(state="disabled")
