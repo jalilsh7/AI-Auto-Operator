@@ -8,7 +8,7 @@ from playwright.sync_api import sync_playwright
 from .browser import BrowserManager
 from .chatgpt import ChatGPTClient
 from .state import StateStore
-from .models import Phase, RunStateMachine, SendStatus
+from .models import Phase, RunStateMachine, SendStatus, SendReceipt
 
 STATE_FILE = Path(__file__).resolve().parents[1] / "operator_state.json"
 
@@ -109,16 +109,86 @@ class OperatorWorker(threading.Thread):
         # Capture the conversation baseline before clicking Send. A very fast
         # assistant reply must never be mistaken for old content.
         self._last_send_baseline = self._assistant_messages(page)
+        before_count, _ = self._user_message_snapshot(page)
+        expected = self.chat._clean(text)
         if self.state_machine.current != Phase.READY_TO_SEND:
             self._transition(Phase.READY_TO_SEND)
         self._transition(Phase.SENDING)
-        receipt = self.chat.send(page, text, press_enter=press_enter)
-        self._transition(Phase.WAITING_FOR_RESPONSE)
-        self.log(
-            f"ارسال پیام تأیید شد؛ تعداد پیام‌های کاربر {receipt.user_count_before} به "
-            f"{receipt.user_count_after} رسید."
-        )
-        return True
+
+        attempt = 0
+        while not self._stop_event.is_set():
+            attempt += 1
+            try:
+                receipt = self.chat.send(page, text, press_enter=press_enter)
+                self._transition(Phase.WAITING_FOR_RESPONSE)
+                self.log(
+                    f"ارسال پیام تأیید شد؛ تعداد پیام‌های کاربر {receipt.user_count_before} به "
+                    f"{receipt.user_count_after} رسید."
+                )
+                return True
+            except Exception as exc:
+                # First reconcile the conversation before considering another
+                # submit. A matching user message means the prior click worked,
+                # even if the send routine timed out while reading the UI.
+                current_count, latest = self._user_message_snapshot(page)
+                if current_count > before_count and self.chat._clean(latest) == expected:
+                    receipt = SendReceipt(
+                        text=text, user_count_before=before_count,
+                        user_count_after=current_count, confirmed=True,
+                    )
+                    self.log("پیام در مکالمه ثبت شده بود؛ تأیید مجدد انجام شد و از ارسال تکراری جلوگیری شد.")
+                    self._transition(Phase.WAITING_FOR_RESPONSE)
+                    return True
+
+                blocker, message = self.chat.detect_blocker(page)
+                if blocker:
+                    self._transition(Phase.BLOCKED)
+                    raise RuntimeError(message or blocker) from exc
+
+                if self._is_context_full(page):
+                    raise
+
+                self.log(
+                    f"ارسال هنوز تأیید نشده است (تلاش {attempt}). صفحه دوباره بررسی می‌شود؛ "
+                    "تا روشن‌شدن وضعیت، پیام جدیدی ارسال نخواهد شد."
+                )
+
+                # Wait and inspect until we can prove either that the prompt
+                # was accepted or that the exact draft is still safely retryable.
+                while not self._stop_event.is_set():
+                    time.sleep(5)
+                    current_count, latest = self._user_message_snapshot(page)
+                    if current_count > before_count and self.chat._clean(latest) == expected:
+                        receipt = SendReceipt(
+                            text=text, user_count_before=before_count,
+                            user_count_after=current_count, confirmed=True,
+                        )
+                        self.log("ثبت پیام در مکالمه شناسایی شد؛ ادامه می‌دهم.")
+                        self._transition(Phase.WAITING_FOR_RESPONSE)
+                        return True
+
+                    observation = self.chat.observe(page)
+                    if observation.blocker:
+                        self._transition(Phase.BLOCKED)
+                        raise RuntimeError(observation.blocker) from exc
+                    if observation.context_full:
+                        raise RuntimeError("Context window full") from exc
+                    if observation.generating:
+                        self.log("صفحه در حال پاسخ‌گویی است؛ منتظر می‌مانم و ارسال مجدد نمی‌کنم.")
+                        continue
+
+                    draft = self._composer_text(page)
+                    if (current_count == before_count
+                            and self.chat._clean(draft) == expected
+                            and observation.composer_enabled):
+                        self.log("متن هنوز در کادر است و پیام در مکالمه ثبت نشده؛ یک تلاش امن دیگر انجام می‌دهم.")
+                        break
+
+                    # An empty/changed composer with no matching message is
+                    # ambiguous. Keep observing; never blindly resubmit.
+                    self.log("وضعیت ارسال هنوز قطعی نیست؛ بررسی صفحه ادامه دارد.")
+
+        raise RuntimeError("ارسال با درخواست توقف کاربر متوقف شد.")
 
     def _is_context_full(self, page):
         return self.chat.is_context_full(page)
