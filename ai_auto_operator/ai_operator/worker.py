@@ -104,14 +104,14 @@ class OperatorWorker(threading.Thread):
             except Exception:
                 return ""
 
-    def _send(self, page, text):
+    def _send(self, page, text, press_enter=False):
         # Capture the conversation baseline before clicking Send. A very fast
         # assistant reply must never be mistaken for old content.
         self._last_send_baseline = self._assistant_messages(page)
         if self.state_machine.current != Phase.READY_TO_SEND:
             self._transition(Phase.READY_TO_SEND)
         self._transition(Phase.SENDING)
-        receipt = self.chat.send(page, text)
+        receipt = self.chat.send(page, text, press_enter=press_enter)
         self._transition(Phase.WAITING_FOR_RESPONSE)
         self.log(
             f"ارسال پیام تأیید شد؛ تعداد پیام‌های کاربر {receipt.user_count_before} به "
@@ -272,8 +272,22 @@ class OperatorWorker(threading.Thread):
                 if self._stop_event.is_set():
                     self._mark_stopped()
                     return
+                # Give ChatGPT a fixed settling window after the conversation
+                # and composer become available. The wait is interruptible by Stop.
+                settle_seconds = 30
+                self.log(f"صفحه مکالمه شناسایی شد؛ {settle_seconds} ثانیه برای بارگذاری کامل صبر می‌کنم...")
+                deadline = time.monotonic() + settle_seconds
+                while not self._stop_event.is_set():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    time.sleep(min(1, remaining))
+                if self._stop_event.is_set():
+                    self._mark_stopped()
+                    return
+
                 self._transition(Phase.INSPECTING)
-                self.log("صفحه به‌صورت خودکار آماده تشخیص داده شد؛ اجرای مأموریت آغاز می‌شود.")
+                self.log("۳۰ ثانیه انتظار تمام شد؛ وضعیت صفحه بررسی می‌شود.")
                 kind, message = self._detect_blocker(page)
                 if kind:
                     self._transition(Phase.BLOCKED)
@@ -469,7 +483,7 @@ class OperatorWorker(threading.Thread):
                             if observation.ready_for_input:
                                 count = observation.assistant_count
                                 previous_text = observation.assistant_text
-                                initial = self.mission or "ادامه بده"
+                                initial = "ادامه"
                                 pending_user_count, _ = self._user_message_snapshot(page)
                                 self._save_state(
                                     turn=1, conversation_url=page.url, status="running",
@@ -478,7 +492,7 @@ class OperatorWorker(threading.Thread):
                                     last_answer="", last_answer_hash="",
                                 )
                                 self._save_state(phase=SendStatus.SENDING.value, send_status=SendStatus.SENDING.value)
-                                self._send(page, initial)
+                                self._send(page, initial, press_enter=True)
                                 self._save_state(
                                     turn=1, conversation_url=page.url, status="running",
                                     phase=Phase.WAITING_FOR_RESPONSE.value, send_status=SendStatus.SENT.value,
