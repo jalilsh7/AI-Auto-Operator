@@ -241,8 +241,6 @@ class OperatorWorker(threading.Thread):
                     }
             else:
                 stable_polls = 0
-            else:
-                stable_polls = 0
 
             now = time.time()
             if now - last_diagnostic >= 15:
