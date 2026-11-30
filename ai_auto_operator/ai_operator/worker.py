@@ -13,12 +13,13 @@ from .models import Phase, RunStateMachine, SendStatus
 STATE_FILE = Path(__file__).resolve().parents[1] / "operator_state.json"
 
 class OperatorWorker(threading.Thread):
-    def __init__(self, mission, logger, resume=True, conversation_url="https://chatgpt.com/"):
+    def __init__(self, mission, logger, resume=True, conversation_url="https://chatgpt.com/", check_interval_seconds=60):
         super().__init__(daemon=True)
         self.mission = mission
         self.logger = logger
         self.resume = resume
         self.conversation_url = conversation_url
+        self.check_interval_seconds = max(1, int(check_interval_seconds or 60))
         self._stop_event = threading.Event()
         self.mission_hash = hashlib.sha256(mission.encode("utf-8")).hexdigest()
         self.state_store = StateStore(STATE_FILE)
@@ -166,17 +167,38 @@ class OperatorWorker(threading.Thread):
             time.sleep(2)
         return False, "توقف دستی هنگام انتقال."
 
+    def _wait_for_scheduled_ready(self, page):
+        """Check readiness on the configured schedule; never send while generation is active."""
+        while not self._stop_event.is_set():
+            self.log(
+                f"بررسی بعدی آمادگی صفحه تا {self.check_interval_seconds} ثانیه دیگر انجام می‌شود."
+            )
+            if self._stop_event.wait(self.check_interval_seconds):
+                return False
+            observation = self.chat.observe(page)
+            if observation.context_full:
+                return "context_full"
+            if observation.blocker:
+                return observation.blocker
+            if observation.ready_for_input and not observation.generating:
+                self.log("بررسی زمان‌بندی‌شده: صفحه آماده دریافت پیام است.")
+                return True
+            self.log(
+                "بررسی زمان‌بندی‌شده انجام شد؛ صفحه هنوز آماده دریافت پیام نیست. "
+                "در نوبت بعدی دوباره بررسی می‌کنم."
+            )
+        return False
+
     def _wait_until_idle(self, page, previous_count, previous_text="", timeout=None, allow_existing=False):
         """Poll a consolidated page observation until a new assistant answer is complete."""
         self._transition(Phase.WAITING_FOR_RESPONSE)
         self.log("__LIVE_CLEAR__")
-        self.log("پایش وضعیت هر ۲ ثانیه؛ بدون زمان‌بندی ثابت بین پیام‌ها.")
+        self.log("پایش پاسخ هر ۲ ثانیه؛ ارسال مرحله بعد طبق فاصله بررسی تنظیم‌شده انجام می‌شود.")
         last_text = ""
         stable_polls = 0
         last_live_text = None
         last_diagnostic = 0
         new_answer_seen = False
-        ready_without_response_polls = 0
 
         while not self._stop_event.is_set():
             observation = self.chat.observe(page)
@@ -204,7 +226,6 @@ class OperatorWorker(threading.Thread):
                 last_live_text = live_text
 
             if assistant_text and new_answer_seen:
-                ready_without_response_polls = 0
                 if assistant_text == last_text:
                     stable_polls += 1
                 else:
@@ -220,38 +241,8 @@ class OperatorWorker(threading.Thread):
                     }
             else:
                 stable_polls = 0
-                # Retry only when the previous prompt is confirmed but no
-                # assistant response starts and the composer stays ready.
-                if observation.ready_for_input and not new_answer_seen:
-                    ready_without_response_polls += 1
-                else:
-                    ready_without_response_polls = 0
-
-                if ready_without_response_polls >= 3:
-                    if self._stop_event.is_set():
-                        break
-                    self.log(
-                        "پیام قبلی ثبت شده اما هنوز نشانه‌ای از شروع پاسخ دیده نمی‌شود؛ "
-                        "صفحه همچنان آماده است، دوباره «ادامه بده» می‌فرستم."
-                    )
-                    self._save_state(
-                        status="running",
-                        phase=SendStatus.PREPARED.value,
-                        send_status=SendStatus.PREPARED.value,
-                        pending_prompt="ادامه بده",
-                    )
-                    self._send(page, "ادامه بده")
-                    self._save_state(
-                        status="running",
-                        phase=Phase.WAITING_FOR_RESPONSE.value,
-                        send_status=SendStatus.SENT.value,
-                        pending_prompt="ادامه بده",
-                    )
-                    previous_count, previous_text = self._last_send_baseline
-                    last_text = ""
-                    stable_polls = 0
-                    ready_without_response_polls = 0
-                    new_answer_seen = False
+            else:
+                stable_polls = 0
 
             now = time.time()
             if now - last_diagnostic >= 15:
@@ -589,6 +580,16 @@ class OperatorWorker(threading.Thread):
                         pending_prompt="ادامه بده", pending_user_count=pending_user_count,
                         last_answer=answer[-12000:], last_answer_hash=self._answer_hash(answer),
                     )
+                    scheduled_ready = self._wait_for_scheduled_ready(page)
+                    if scheduled_ready is not True:
+                        if scheduled_ready == "context_full":
+                            result = {"status": "context_full", "text": "", "message": "Context window full"}
+                        elif scheduled_ready:
+                            result = {"status": scheduled_ready, "text": "", "message": f"وضعیت مسدودکننده صفحه: {scheduled_ready}"}
+                        else:
+                            result = {"status": "stopped", "text": "", "message": "توقف دستی"}
+                        break
+                    count, previous_text = self._assistant_messages(page)
                     self._save_state(phase=SendStatus.SENDING.value, send_status=SendStatus.SENDING.value)
                     self._send(page, "ادامه بده")
                     turn = next_turn
