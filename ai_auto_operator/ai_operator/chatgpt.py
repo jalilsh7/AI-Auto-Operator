@@ -181,7 +181,7 @@ class ChatGPTClient:
             blocker=blocker or "",
         )
 
-    def send(self, page, text):
+    def send(self, page, text, press_enter=False):
         """Submit a prompt and confirm it from the conversation, not from a button click."""
         if self.is_generating(page):
             raise RuntimeError("ارسال انجام نشد؛ ChatGPT هنوز در حال تولید پاسخ است.")
@@ -224,9 +224,10 @@ class ChatGPTClient:
                 )
             return None
 
-        # First attempt: use the actual enabled send control if present.
+        # Use Enter explicitly for the initial startup prompt when requested.
+        # Otherwise prefer the actual send control.
         clicked = False
-        for selector in send_selectors:
+        for selector in (() if press_enter else send_selectors):
             try:
                 loc = page.locator(selector)
                 for index in range(loc.count() - 1, -1, -1):
@@ -280,7 +281,10 @@ class ChatGPTClient:
                 if current_count == before_count and self._clean(current_text) == expected:
                     current.press("Enter")
                     fallback_used = True
-                    self.log("دکمه ارسال پیدا نشد؛ Enter فقط یک‌بار اجرا شد.")
+                    self.log(
+                        "متن با Enter ارسال شد." if press_enter
+                        else "دکمه ارسال پیدا نشد؛ Enter فقط یک‌بار اجرا شد."
+                    )
                     deadline = time.monotonic() + 30
 
             time.sleep(0.5)
