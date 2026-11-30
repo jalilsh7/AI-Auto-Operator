@@ -82,22 +82,64 @@ class ChatGPTClient:
         return self.classify_blocker(notice, page.url, self.has_human_challenge(page))
 
     def find_composer(self, page, require_enabled=True):
+        # ChatGPT changes composer markup periodically and custom GPT/project
+        # routes do not always expose the same data-testid attributes.
         selectors = (
             "#prompt-textarea",
-            'div[contenteditable="true"][data-testid="composer"]',
-            'form div[contenteditable="true"]',
-            "form textarea",
+            '[data-testid="prompt-textarea"]',
+            '[contenteditable="true"][role="textbox"]',
+            '[contenteditable="true"][data-testid*="composer" i]',
+            'main [contenteditable="true"]',
+            'form [contenteditable="true"]',
+            'main textarea',
+            'form textarea',
+            'textarea[placeholder]',
         )
         for selector in selectors:
             try:
                 loc = page.locator(selector)
                 for index in range(loc.count() - 1, -1, -1):
                     item = loc.nth(index)
-                    if item.is_visible() and (item.is_enabled() or not require_enabled):
-                        return item
+                    if not item.is_visible():
+                        continue
+                    if require_enabled and not item.is_enabled():
+                        continue
+                    # Avoid selecting unrelated editable fields (e.g. search).
+                    try:
+                        meta = " ".join([
+                            item.get_attribute("aria-label") or "",
+                            item.get_attribute("placeholder") or "",
+                            item.get_attribute("data-testid") or "",
+                        ]).lower()
+                    except Exception:
+                        meta = ""
+                    if meta and any(word in meta for word in ("search", "جستجو")):
+                        continue
+                    return item
             except Exception:
                 continue
         return None
+
+    def composer_diagnostics(self, page):
+        try:
+            return page.evaluate("""() => {
+                const visible = el => !!(el && (el.getClientRects().length || el.offsetHeight));
+                const nodes = [...document.querySelectorAll(
+                    'textarea, input, [contenteditable="true"], [role="textbox"]'
+                )].filter(visible).map(el => ({
+                    tag: el.tagName,
+                    role: el.getAttribute('role') || '',
+                    testid: el.getAttribute('data-testid') || '',
+                    aria: el.getAttribute('aria-label') || '',
+                    placeholder: el.getAttribute('placeholder') || '',
+                    enabled: !el.disabled,
+                    text: (el.innerText || el.value || '').slice(0, 80)
+                })).slice(-15);
+                return {title: document.title, url: location.href,
+                    readyState: document.readyState, candidates: nodes};
+            }""") or {}
+        except Exception as exc:
+            return {"diagnostic_error": str(exc)}
 
     def message_snapshot(self, page):
         """Read visible, explicitly role-tagged user and assistant messages in one DOM pass."""
