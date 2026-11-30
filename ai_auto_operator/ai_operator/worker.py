@@ -90,6 +90,20 @@ class OperatorWorker(threading.Thread):
     def _user_message_snapshot(self, page):
         return self.chat.user_message_snapshot(page)
 
+
+    def _composer_text(self, page):
+        """Return the current draft text without assuming textarea vs contenteditable."""
+        composer = self.chat.find_composer(page, require_enabled=False)
+        if composer is None:
+            return ""
+        try:
+            return composer.input_value(timeout=1000) or ""
+        except Exception:
+            try:
+                return composer.inner_text(timeout=1000) or ""
+            except Exception:
+                return ""
+
     def _send(self, page, text):
         # Capture the conversation baseline before clicking Send. A very fast
         # assistant reply must never be mistaken for old content.
@@ -365,10 +379,35 @@ class OperatorWorker(threading.Thread):
                             self._save_state(phase=Phase.WAITING_FOR_RESPONSE.value, send_status=SendStatus.SENT.value)
                             resume_result = self._wait_until_idle(page, count, baseline)
                         else:
-                            resume_result = {
-                                "status": "unreadable", "text": "",
-                                "message": "وضعیت ارسال قبلی قطعی نیست و پیام در مکالمه تأیید نشد؛ برای جلوگیری از ارسال تکراری توقف شد."
-                            }
+                            # Recover the safe case where the prompt was filled in
+                            # the composer but the process stopped before submission.
+                            draft = " ".join(self._composer_text(page).split())
+                            expected_pending = " ".join(pending.split())
+                            same_pending_draft = (
+                                current_user_count == int(pending_count)
+                                if pending_count is not None
+                                else True
+                            ) and draft == expected_pending
+                            if same_pending_draft and self._is_ready_for_input(page):
+                                self.log("پیام در مکالمه ثبت نشده اما متن آن در کادر پیام باقی مانده؛ همان پیام را بدون تکرار آماده‌سازی ارسال می‌کنم.")
+                                self._send(page, pending)
+                                self._save_state(
+                                    phase=Phase.WAITING_FOR_RESPONSE.value,
+                                    send_status=SendStatus.SENT.value,
+                                )
+                                count, previous_text = self._last_send_baseline
+                                resume_result = self._wait_until_idle(page, count, previous_text)
+                            else:
+                                self.log(
+                                    f"جزئیات بازیابی ارسال | user_count={current_user_count} | "
+                                    f"pending_user_count={pending_count} | "
+                                    f"draft_matches_pending={draft == expected_pending} | "
+                                    f"composer_chars={len(draft)}"
+                                )
+                                resume_result = {
+                                    "status": "unreadable", "text": "",
+                                    "message": "وضعیت ارسال قبلی قطعی نیست و پیام در مکالمه یا کادر پیام تأیید نشد؛ برای جلوگیری از ارسال تکراری توقف شد."
+                                }
                     elif phase == "between_turns":
                         saved_answer = (prior.get("last_answer") or "").strip()
                         if saved_answer:
