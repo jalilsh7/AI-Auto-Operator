@@ -240,9 +240,11 @@ class ChatGPTClient:
             if clicked:
                 break
 
-        # A click is not proof of sending. If the prompt remains in the composer
-        # and no user message was created, try Enter once as a fallback.
+        # Never press Enter after a successful click attempt: the click may still
+        # be in flight, and a second submission could duplicate the prompt.
+        # Enter is used only when no send control was found at all.
         fallback_used = False
+        deadline = time.monotonic() + 30
         while not (self.stop_event and self.stop_event.is_set()):
             receipt = confirmed_receipt()
             if receipt:
@@ -252,31 +254,29 @@ class ChatGPTClient:
             if blocker:
                 raise RuntimeError(message or blocker)
 
-            if clicked and not fallback_used:
-                time.sleep(0.5)
-                receipt = confirmed_receipt()
-                if receipt:
-                    return receipt
+            if time.monotonic() >= deadline:
+                if clicked:
+                    raise RuntimeError(
+                        "دکمه ارسال کلیک شد اما ثبت پیام در مکالمه تأیید نشد؛ "
+                        "برای جلوگیری از ارسال تکراری، Enter دوباره اجرا نشد."
+                    )
+                raise RuntimeError("ارسال با Enter انجام شد اما ثبت پیام در مکالمه تأیید نشد.")
+
+            if not clicked and not fallback_used:
                 current = self.find_composer(page, require_enabled=False)
+                if current is None or not current.is_visible() or not current.is_enabled():
+                    time.sleep(0.25)
+                    continue
                 try:
-                    current_text = current.input_value(timeout=500) if current else ""
+                    current_text = current.input_value(timeout=500)
                 except Exception:
-                    try:
-                        current_text = current.inner_text(timeout=500) if current else ""
-                    except Exception:
-                        current_text = ""
+                    current_text = current.inner_text(timeout=500)
                 current_count, _ = self.user_message_snapshot(page)
                 if current_count == before_count and self._clean(current_text) == expected:
                     current.press("Enter")
                     fallback_used = True
-                    self.log("کلیک دکمه ارسال پیام را ثبت نکرد؛ روش جایگزین Enter اجرا شد.")
-
-            elif not clicked and not fallback_used:
-                current = self.find_composer(page, require_enabled=False)
-                if current is not None:
-                    current.press("Enter")
-                    fallback_used = True
-                    self.log("دکمه ارسال پیدا نشد؛ ارسال با Enter امتحان شد.")
+                    self.log("دکمه ارسال پیدا نشد؛ Enter فقط یک‌بار اجرا شد.")
+                    deadline = time.monotonic() + 30
 
             time.sleep(0.5)
 
