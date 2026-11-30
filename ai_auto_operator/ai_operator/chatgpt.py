@@ -252,6 +252,11 @@ class ChatGPTClient:
         # be in flight, and a second submission could duplicate the prompt.
         # Enter is used only when no send control was found at all.
         fallback_used = False
+        # If the click did not submit, allow one guarded Enter fallback. We only
+        # do this when the exact draft is still in the composer, the user-message
+        # count is unchanged, and generation has not started. This avoids a
+        # duplicate submission when the click was accepted but the UI is slow.
+        click_fallback_at = time.monotonic() + 8 if clicked else None
         deadline = time.monotonic() + 30
         while not (self.stop_event and self.stop_event.is_set()):
             receipt = confirmed_receipt()
@@ -262,13 +267,42 @@ class ChatGPTClient:
             if blocker:
                 raise RuntimeError(message or blocker)
 
-            if time.monotonic() >= deadline:
-                if clicked:
-                    raise RuntimeError(
-                        "دکمه ارسال کلیک شد اما ثبت پیام در مکالمه تأیید نشد؛ "
-                        "برای جلوگیری از ارسال تکراری، Enter دوباره اجرا نشد."
+            now = time.monotonic()
+            if (clicked and not fallback_used and click_fallback_at is not None
+                    and now >= click_fallback_at):
+                current_count, _ = self.user_message_snapshot(page)
+                current = self.find_composer(page, require_enabled=False)
+                try:
+                    current_text = current.input_value(timeout=500) if current else ""
+                except Exception:
+                    try:
+                        current_text = current.inner_text(timeout=500) if current else ""
+                    except Exception:
+                        current_text = ""
+                # Retry only with positive evidence that the first click left
+                # the prompt untouched in the composer and did not start a reply.
+                if (current_count == before_count
+                        and self._clean(current_text) == expected
+                        and not self.is_generating(page)):
+                    current.press("Enter")
+                    fallback_used = True
+                    self.log(
+                        "کلیک ارسال پیام را ثبت نکرد؛ متن هنوز در کادر بود و پاسخ شروع نشده بود؛ "
+                        "بنابراین Enter فقط یک‌بار به‌عنوان تلاش جایگزین اجرا شد."
                     )
-                raise RuntimeError("ارسال با Enter انجام شد اما ثبت پیام در مکالمه تأیید نشد.")
+                    deadline = time.monotonic() + 30
+                else:
+                    # Do not retry if the UI changed in any way that could mean
+                    # the original click was accepted.
+                    fallback_used = True
+
+            if now >= deadline:
+                if clicked and not fallback_used:
+                    raise RuntimeError(
+                        "پس از کلیک، وضعیت ارسال مبهم ماند؛ برای جلوگیری از ارسال تکراری "
+                        "تلاش دوم انجام نشد."
+                    )
+                raise RuntimeError("ارسال پیام تأیید نشد؛ وضعیت کادر و مکالمه را بررسی کن.")
 
             if not clicked and not fallback_used:
                 current = self.find_composer(page, require_enabled=False)
