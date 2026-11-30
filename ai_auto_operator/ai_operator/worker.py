@@ -176,6 +176,7 @@ class OperatorWorker(threading.Thread):
         last_live_text = None
         last_diagnostic = 0
         new_answer_seen = False
+        ready_without_response_polls = 0
 
         while not self._stop_event.is_set():
             observation = self.chat.observe(page)
@@ -203,6 +204,7 @@ class OperatorWorker(threading.Thread):
                 last_live_text = live_text
 
             if assistant_text and new_answer_seen:
+                ready_without_response_polls = 0
                 if assistant_text == last_text:
                     stable_polls += 1
                 else:
@@ -213,11 +215,43 @@ class OperatorWorker(threading.Thread):
                     self._transition(Phase.READY_TO_SEND)
                     return {
                         "status": "completed",
-                        "message": "پاسخ دستیار ثابت است و صفحه آماده دریافت پیام بعدی است.",
+                        "message": "پاسخ دستیار کامل شد و صفحه آماده دریافت پیام بعدی است.",
                         "text": assistant_text,
                     }
             else:
                 stable_polls = 0
+                # Retry only when the previous prompt is confirmed but no
+                # assistant response starts and the composer stays ready.
+                if observation.ready_for_input and not new_answer_seen:
+                    ready_without_response_polls += 1
+                else:
+                    ready_without_response_polls = 0
+
+                if ready_without_response_polls >= 3:
+                    if self._stop_event.is_set():
+                        break
+                    self.log(
+                        "پیام قبلی ثبت شده اما هنوز نشانه‌ای از شروع پاسخ دیده نمی‌شود؛ "
+                        "صفحه همچنان آماده است، دوباره «ادامه بده» می‌فرستم."
+                    )
+                    self._save_state(
+                        status="running",
+                        phase=SendStatus.PREPARED.value,
+                        send_status=SendStatus.PREPARED.value,
+                        pending_prompt="ادامه بده",
+                    )
+                    self._send(page, "ادامه بده")
+                    self._save_state(
+                        status="running",
+                        phase=Phase.WAITING_FOR_RESPONSE.value,
+                        send_status=SendStatus.SENT.value,
+                        pending_prompt="ادامه بده",
+                    )
+                    previous_count, previous_text = self._last_send_baseline
+                    last_text = ""
+                    stable_polls = 0
+                    ready_without_response_polls = 0
+                    new_answer_seen = False
 
             now = time.time()
             if now - last_diagnostic >= 15:
@@ -483,7 +517,7 @@ class OperatorWorker(threading.Thread):
                             if observation.ready_for_input:
                                 count = observation.assistant_count
                                 previous_text = observation.assistant_text
-                                initial = "ادامه"
+                                initial = "ادامه بده"
                                 pending_user_count, _ = self._user_message_snapshot(page)
                                 self._save_state(
                                     turn=1, conversation_url=page.url, status="running",
