@@ -129,7 +129,7 @@ class App:
     def start(self):
         if self.worker and self.worker.is_alive():
             return
-        mission = self.mission.get("1.0", "end").strip()
+        mission = self.mission.get("1.0", "end").strip() or "ادامه بده"
         chat_url = self.chat_url.get().strip()
         if not (chat_url.startswith("https://chatgpt.com/") or chat_url.startswith("https://chat.openai.com/")):
             messagebox.showwarning("لینک نامعتبر", "لینک باید با https://chatgpt.com/ یا https://chat.openai.com/ شروع شود.")
