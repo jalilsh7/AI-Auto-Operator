@@ -182,20 +182,51 @@ class ChatGPTClient:
         )
 
     def send(self, page, text):
+        """Submit a prompt and confirm it from the conversation, not from a button click."""
         if self.is_generating(page):
             raise RuntimeError("ارسال انجام نشد؛ ChatGPT هنوز در حال تولید پاسخ است.")
         composer = self.find_composer(page)
         if composer is None or not composer.is_enabled():
             raise RuntimeError("کادر پیام فعال پیدا نشد.")
+
         before_count, _ = self.user_message_snapshot(page)
+        expected = self._clean(text)
         composer.click()
         composer.fill(text)
-        clicked = False
-        for selector in (
+
+        send_selectors = (
             'button[data-testid="send-button"]',
-            'button[aria-label*="Send"]',
-            'button[aria-label*="ارسال"]',
-        ):
+            'button[data-testid*="send" i]',
+            'form button[type="submit"]',
+            'button[aria-label*="send" i]',
+            'button[aria-label*="ارسال" i]',
+            'button[title*="send" i]',
+        )
+
+        def confirmed_receipt():
+            current_count, latest = self.user_message_snapshot(page)
+            current = self.find_composer(page, require_enabled=False)
+            try:
+                value = current.input_value(timeout=500) if current else "pending"
+            except Exception:
+                try:
+                    value = current.inner_text(timeout=500) if current else "pending"
+                except Exception:
+                    value = "pending"
+            if (current_count > before_count
+                    and self._clean(latest) == expected
+                    and not (value or "").strip()):
+                return SendReceipt(
+                    text=text,
+                    user_count_before=before_count,
+                    user_count_after=current_count,
+                    confirmed=True,
+                )
+            return None
+
+        # First attempt: use the actual enabled send control if present.
+        clicked = False
+        for selector in send_selectors:
             try:
                 loc = page.locator(selector)
                 for index in range(loc.count() - 1, -1, -1):
@@ -208,27 +239,47 @@ class ChatGPTClient:
                 continue
             if clicked:
                 break
-        if not clicked:
-            composer.press("Enter")
 
-        expected = self._clean(text)
+        # A click is not proof of sending. If the prompt remains in the composer
+        # and no user message was created, try Enter once as a fallback.
+        fallback_used = False
         while not (self.stop_event and self.stop_event.is_set()):
-            current = self.find_composer(page)
-            try:
-                value = current.input_value(timeout=700) if current else "pending"
-            except Exception:
-                try:
-                    value = current.inner_text(timeout=700) if current else "pending"
-                except Exception:
-                    value = "pending"
-            after_count, latest = self.user_message_snapshot(page)
-            if after_count > before_count and self._clean(latest) == expected and not (value or "").strip():
-                return SendReceipt(text=text, user_count_before=before_count,
-                                   user_count_after=after_count, confirmed=True)
+            receipt = confirmed_receipt()
+            if receipt:
+                return receipt
+
             blocker, message = self.detect_blocker(page)
             if blocker:
                 raise RuntimeError(message or blocker)
+
+            if clicked and not fallback_used:
+                time.sleep(0.5)
+                receipt = confirmed_receipt()
+                if receipt:
+                    return receipt
+                current = self.find_composer(page, require_enabled=False)
+                try:
+                    current_text = current.input_value(timeout=500) if current else ""
+                except Exception:
+                    try:
+                        current_text = current.inner_text(timeout=500) if current else ""
+                    except Exception:
+                        current_text = ""
+                current_count, _ = self.user_message_snapshot(page)
+                if current_count == before_count and self._clean(current_text) == expected:
+                    current.press("Enter")
+                    fallback_used = True
+                    self.log("کلیک دکمه ارسال پیام را ثبت نکرد؛ روش جایگزین Enter اجرا شد.")
+
+            elif not clicked and not fallback_used:
+                current = self.find_composer(page, require_enabled=False)
+                if current is not None:
+                    current.press("Enter")
+                    fallback_used = True
+                    self.log("دکمه ارسال پیدا نشد؛ ارسال با Enter امتحان شد.")
+
             time.sleep(0.5)
+
         raise RuntimeError("ارسال پیام پیش از تأیید متوقف شد.")
 
     def live_answer_text(self, page):
