@@ -74,7 +74,10 @@ class RunStateMachine:
             Phase.SENDING, Phase.WAITING_FOR_RESPONSE, Phase.CONTEXT_ROLLOVER,
             Phase.BLOCKED, Phase.ERROR, Phase.STOPPED,
         },
-        Phase.SENDING: {Phase.WAITING_FOR_RESPONSE, Phase.BLOCKED, Phase.ERROR, Phase.STOPPED},
+        Phase.SENDING: {
+            Phase.READY_TO_SEND, Phase.WAITING_FOR_RESPONSE,
+            Phase.BLOCKED, Phase.ERROR, Phase.STOPPED,
+        },
         Phase.WAITING_FOR_RESPONSE: {
             Phase.READY_TO_SEND, Phase.CONTEXT_ROLLOVER, Phase.BLOCKED, Phase.ERROR, Phase.STOPPED,
         },
