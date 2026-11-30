@@ -177,16 +177,18 @@ class OperatorWorker(threading.Thread):
                         self.log("صفحه در حال پاسخ‌گویی است؛ منتظر می‌مانم و ارسال مجدد نمی‌کنم.")
                         continue
 
-                    draft = self._composer_text(page)
-                    if (current_count == before_count
-                            and self.chat._clean(draft) == expected
-                            and observation.composer_enabled):
-                        self.log("متن هنوز در کادر است و پیام در مکالمه ثبت نشده؛ یک تلاش امن دیگر انجام می‌دهم.")
+                    if observation.ready_for_input:
+                        # User explicitly prefers continuous retries over strict
+                        # duplicate prevention. Once the page is idle and ready,
+                        # retry the same prompt even if the previous submission
+                        # outcome is ambiguous.
+                        self.log(
+                            "صفحه آماده دریافت پیام است؛ نتیجه تلاش قبلی قطعی نیست. "
+                            "طبق تنظیم اجرای پیوسته، همان پیام دوباره ارسال می‌شود."
+                        )
                         break
 
-                    # An empty/changed composer with no matching message is
-                    # ambiguous. Keep observing; never blindly resubmit.
-                    self.log("وضعیت ارسال هنوز قطعی نیست؛ بررسی صفحه ادامه دارد.")
+                    self.log("صفحه هنوز آماده ارسال نیست؛ بررسی ادامه دارد.")
 
         raise RuntimeError("ارسال با درخواست توقف کاربر متوقف شد.")
 
