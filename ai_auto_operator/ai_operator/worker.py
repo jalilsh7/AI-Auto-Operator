@@ -149,12 +149,12 @@ class OperatorWorker(threading.Thread):
                     raise
 
                 self.log(
-                    f"ارسال هنوز تأیید نشده است (تلاش {attempt}). صفحه دوباره بررسی می‌شود؛ "
-                    "تا روشن‌شدن وضعیت، پیام جدیدی ارسال نخواهد شد."
+                    f"ارسال هنوز تأیید نشده است (تلاش {attempt}). صفحه هر ۵ ثانیه بررسی می‌شود."
                 )
 
-                # Wait and inspect until we can prove either that the prompt
-                # was accepted or that the exact draft is still safely retryable.
+                # Wait for the page to settle. If no matching user message is
+                # visible, retry as soon as the composer is ready, even if the
+                # previous submission outcome remains ambiguous.
                 while not self._stop_event.is_set():
                     time.sleep(5)
                     current_count, latest = self._user_message_snapshot(page)
