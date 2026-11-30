@@ -1,6 +1,7 @@
 """The only module allowed to inspect or manipulate the ChatGPT page."""
 import re
 import time
+import unicodedata
 
 from .models import PageObservation, SendReceipt
 
@@ -27,7 +28,9 @@ class ChatGPTClient:
 
     @staticmethod
     def _clean(text):
-        return " ".join((text or "").replace("\u00a0", " ").split())
+        value = unicodedata.normalize("NFKC", text or "")
+        value = value.replace("\u00a0", " ").replace("\u200b", "").replace("\ufeff", "")
+        return " ".join(value.split())
 
     def body_text(self, page):
         try:
@@ -245,6 +248,8 @@ class ChatGPTClient:
             'button[title*="send" i]',
         )
 
+        submission_attempted = False
+
         def confirmed_receipt():
             current_count, latest = self.user_message_snapshot(page)
             current = self.find_composer(page, require_enabled=False)
@@ -258,14 +263,14 @@ class ChatGPTClient:
             # The conversation's user-message record is the authoritative
             # receipt. Composer clearing can lag or behave differently across
             # ChatGPT composer variants, so do not require it to be empty.
-            if (current_count > before_count
-                    and self._clean(latest) == expected):
-                return SendReceipt(
-                    text=text,
-                    user_count_before=before_count,
-                    user_count_after=current_count,
-                    confirmed=True,
-                )
+            if current_count > before_count and self._clean(latest) == expected:
+                return SendReceipt(text=text, user_count_before=before_count,
+                                   user_count_after=current_count, confirmed=True)
+            # Generation can start before the transcript exposes its user row.
+            # Since the page was idle before this attempt, this is acceptance evidence.
+            if submission_attempted and self.is_generating(page):
+                return SendReceipt(text=text, user_count_before=before_count,
+                                   user_count_after=current_count, confirmed=True)
             return None
 
         # Prefer ChatGPT's actual Send control for every prompt, including
@@ -282,6 +287,7 @@ class ChatGPTClient:
                         # Mark the attempt before invoking Playwright: a timeout
                         # can happen after the browser has already dispatched the click.
                         clicked = True
+                        submission_attempted = True
                         try:
                             button.click(timeout=5000)
                         except Exception as exc:
@@ -328,6 +334,8 @@ class ChatGPTClient:
                 if (current_count == before_count
                         and self._clean(current_text) == expected
                         and not self.is_generating(page)):
+                    submission_attempted = True
+                    submission_attempted = True
                     current.press("Enter")
                     fallback_used = True
                     self.log(
