@@ -291,9 +291,13 @@ class OperatorWorker(threading.Thread):
                     and prior.get("phase") == Phase.CONTEXT_ROLLOVER.value
                     and prior.get("status") in ("running", "paused")
                 )
-                same_run = context_resume or bool(
-                    prior and prior.get("conversation_url") == page.url
-                    and prior.get("status") in ("running", "paused")
+                # Resume is an explicit user setting. When disabled, stale
+                # state must never hijack a fresh run.
+                same_run = self.resume and (
+                    context_resume or bool(
+                        prior and prior.get("conversation_url") == page.url
+                        and prior.get("status") in ("running", "paused")
+                    )
                 )
                 if same_run:
                     phase = prior.get("phase", "unknown")
@@ -446,31 +450,46 @@ class OperatorWorker(threading.Thread):
                     count, previous_text = self._assistant_messages(page)
                     if self._is_context_full(page):
                         result = {"status": "context_full", "text": "", "message": "Context window full"}
-                    elif self._is_generating(page) or previous_text.strip():
-                        self.log("صفحه از قبل پاسخ یا تولید فعال دارد؛ پیام جدید نمی‌فرستم و ابتدا وضعیت پاسخ را بررسی می‌کنم.")
-                        result = self._wait_until_idle(
-                            page, max(0, count - 1) if previous_text else count,
-                            previous_text if not self._is_generating(page) else "",
-                            allow_existing=True,
-                        )
                     else:
-                        initial = self.mission or "ادامه بده"
-                        pending_user_count, _ = self._user_message_snapshot(page)
-                        self._save_state(
-                            turn=1, conversation_url=page.url, status="running",
-                            phase=SendStatus.PREPARED.value, send_status=SendStatus.PREPARED.value,
-                            pending_prompt=initial, pending_user_count=pending_user_count,
-                            last_answer="", last_answer_hash="",
-                        )
-                        self._save_state(phase=SendStatus.SENDING.value, send_status=SendStatus.SENDING.value)
-                        self._send(page, initial)
-                        self._save_state(
-                            turn=1, conversation_url=page.url, status="running",
-                            phase=Phase.WAITING_FOR_RESPONSE.value, send_status=SendStatus.SENT.value,
-                            pending_prompt=initial, last_answer="", last_answer_hash="",
-                        )
-                        result = self._wait_until_idle(page, count, previous_text)
-                        turn = 1
+                        # A fresh run may start in a conversation with old messages.
+                        # Wait for any existing generation to finish, then submit
+                        # the mission as a new user turn; never treat old assistant
+                        # content as the answer to this mission.
+                        while not self._stop_event.is_set():
+                            observation = self.chat.observe(page)
+                            if observation.blocker:
+                                result = {
+                                    "status": observation.blocker, "text": "",
+                                    "message": self._detect_blocker(page)[1] or observation.blocker,
+                                }
+                                break
+                            if observation.context_full:
+                                result = {"status": "context_full", "text": "", "message": "Context window full"}
+                                break
+                            if observation.ready_for_input:
+                                count = observation.assistant_count
+                                previous_text = observation.assistant_text
+                                initial = self.mission or "ادامه بده"
+                                pending_user_count, _ = self._user_message_snapshot(page)
+                                self._save_state(
+                                    turn=1, conversation_url=page.url, status="running",
+                                    phase=SendStatus.PREPARED.value, send_status=SendStatus.PREPARED.value,
+                                    pending_prompt=initial, pending_user_count=pending_user_count,
+                                    last_answer="", last_answer_hash="",
+                                )
+                                self._save_state(phase=SendStatus.SENDING.value, send_status=SendStatus.SENDING.value)
+                                self._send(page, initial)
+                                self._save_state(
+                                    turn=1, conversation_url=page.url, status="running",
+                                    phase=Phase.WAITING_FOR_RESPONSE.value, send_status=SendStatus.SENT.value,
+                                    pending_prompt=initial, last_answer="", last_answer_hash="",
+                                )
+                                result = self._wait_until_idle(page, count, previous_text)
+                                turn = 1
+                                break
+                            time.sleep(1)
+                        if self._stop_event.is_set():
+                            result = {"status": "stopped", "text": "", "message": "توقف دستی"}
                 elif resume_result is not None:
                     result = resume_result
                 else:
