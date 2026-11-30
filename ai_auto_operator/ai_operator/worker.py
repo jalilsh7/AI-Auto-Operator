@@ -247,7 +247,12 @@ class OperatorWorker(threading.Thread):
             )
             if self._stop_event.wait(self.check_interval_seconds):
                 return False
-            observation = self.chat.observe(page)
+            try:
+                observation = self.chat.observe(page)
+            except Exception as exc:
+                self.log(f"خطای موقت هنگام بررسی آمادگی صفحه: {exc}؛ چرخه متوقف نمی‌شود و دوباره بررسی می‌کنم.")
+                self._stop_event.wait(5)
+                continue
             if observation.context_full:
                 return "context_full"
             if observation.blocker:
@@ -273,7 +278,12 @@ class OperatorWorker(threading.Thread):
         new_answer_seen = False
 
         while not self._stop_event.is_set():
-            observation = self.chat.observe(page)
+            try:
+                observation = self.chat.observe(page)
+            except Exception as exc:
+                self.log(f"خطای موقت هنگام خواندن پاسخ: {exc}؛ ۵ ثانیه دیگر دوباره بررسی می‌کنم.")
+                self._stop_event.wait(5)
+                continue
             if observation.context_full:
                 self._transition(Phase.CONTEXT_ROLLOVER)
                 return {"status": "context_full", "message": "Context window full", "text": ""}
@@ -625,9 +635,16 @@ class OperatorWorker(threading.Thread):
                         result = self._wait_until_idle(page, count, previous_text)
                         continue
                     if result["status"] == "network":
-                        self._transition(Phase.BLOCKED)
-                        self.log("خطای شبکه شناسایی شد؛ برای جلوگیری از ارسال یا تکمیل اشتباه، اجرا متوقف شد.")
-                        break
+                        self.log("خطای موقت شبکه شناسایی شد؛ اجرای مأموریت متوقف نمی‌شود. هر ۵ ثانیه اتصال و وضعیت پاسخ را دوباره بررسی می‌کنم.")
+                        if self._stop_event.wait(5):
+                            break
+                        result = self._wait_until_idle(
+                            page,
+                            self._last_send_baseline[0],
+                            self._last_send_baseline[1],
+                            allow_existing=True,
+                        )
+                        continue
                     if result["status"] != "completed":
                         if result["status"] != "stopped" and self.state_machine.current != Phase.BLOCKED:
                             self._transition(Phase.BLOCKED)
