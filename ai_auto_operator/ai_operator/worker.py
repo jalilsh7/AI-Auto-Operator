@@ -356,24 +356,29 @@ class OperatorWorker(threading.Thread):
                 self.log("مکالمه در تب جدید Chrome فعلی باز شد؛ تب‌ها و پنجره‌های قبلی دست‌نخورده می‌مانند.")
                 self.log("منتظر صفحه مکالمه و آماده‌شدن کادر پیام هستم؛ نیازی به تأیید دستی نیست...")
                 ready_notified = False
+                last_page_diag = 0
                 while not self._stop_event.is_set():
                     try:
                         is_chat_url = "/c/" in page.url or "/g/" in page.url
-                        if is_chat_url and self._find_composer(page) is not None:
-                            if not ready_notified:
-                                self.log("__PAGE_READY__")
-                                ready_notified = True
+                        composer = self._find_composer(page)
+                        if is_chat_url and composer is not None:
+                            self.log("__PAGE_READY__")
+                            self.log("کادر پیام شناسایی شد؛ آماده ورود به چرخه.")
+                            ready_notified = True
                             break
-                    except Exception:
-                        pass
+                        now = time.time()
+                        if now - last_page_diag >= 10:
+                            diag = self.chat.composer_diagnostics(page)
+                            self.log(
+                                "تشخیص صفحه هنوز کامل نیست | "
+                                f"url={page.url} | title={diag.get('title', '')} | "
+                                f"readyState={diag.get('readyState', '')} | "
+                                f"کاندیداهای ورودی={diag.get('candidates', [])}"
+                            )
+                            last_page_diag = now
+                    except Exception as exc:
+                        self.log(f"خطای موقت در تشخیص صفحه: {exc}")
                     time.sleep(1)
-                if self._stop_event.is_set():
-                    self._mark_stopped()
-                    return
-                if self._find_composer(page) is None:
-                    self.log("کادر پیام آماده نیست؛ تا آماده‌شدن آن منتظر می‌مانم.")
-                    while not self._stop_event.is_set() and self._find_composer(page) is None:
-                        time.sleep(1)
                 if self._stop_event.is_set():
                     self._mark_stopped()
                     return
