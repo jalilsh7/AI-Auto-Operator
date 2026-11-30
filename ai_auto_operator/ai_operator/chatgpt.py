@@ -224,10 +224,12 @@ class ChatGPTClient:
                 )
             return None
 
-        # Use Enter explicitly for the initial startup prompt when requested.
-        # Otherwise prefer the actual send control.
+        # Prefer ChatGPT's actual Send control for every prompt, including
+        # the initial startup prompt. Enter is only a fallback when no usable
+        # Send button exists; this avoids Enter inserting a newline or failing
+        # to submit in composer variants where Enter behavior differs.
         clicked = False
-        for selector in (() if press_enter else send_selectors):
+        for selector in send_selectors:
             try:
                 loc = page.locator(selector)
                 for index in range(loc.count() - 1, -1, -1):
