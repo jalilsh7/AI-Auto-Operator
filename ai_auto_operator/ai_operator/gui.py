@@ -63,10 +63,10 @@ class App:
         main.pack(fill="both", expand=True)
 
         ttk.Label(main, text="اپراتور خودکار ChatGPT", font=("Segoe UI", 18, "bold")).pack(anchor="w")
-        ttk.Label(main, text="نسخه ماژولار • استفاده از حساب ChatGPT، بدون API Key",
+        ttk.Label(main, text="ارسال پیوسته متن دلخواه • استفاده از حساب ChatGPT، بدون API Key",
                   foreground="#39734d").pack(anchor="w", pady=(0, 10))
 
-        ttk.Label(main, text="دستور مأموریت / دستورالعمل اصلی:").pack(anchor="w")
+        ttk.Label(main, text="متنی که در هر نوبت برای ChatGPT ارسال می‌شود:").pack(anchor="w")
         self.mission = tk.Text(main, height=7, wrap="word")
         self.mission.pack(fill="x", pady=(3, 8))
         self.mission.insert("1.0", "ادامه بده")
@@ -84,15 +84,15 @@ class App:
 
         interval_row = ttk.Frame(main)
         interval_row.pack(fill="x", pady=(4, 2))
-        ttk.Label(interval_row, text="فاصله بررسی آمادگی صفحه (ثانیه):").pack(side="left")
-        self.check_interval_var = tk.StringVar(value="60")
+        ttk.Label(interval_row, text="فاصله پایش زنده صفحه (ثانیه):").pack(side="left")
+        self.check_interval_var = tk.StringVar(value="2")
         self.check_interval_entry = ttk.Spinbox(
             interval_row, from_=1, to=3600, increment=1,
             textvariable=self.check_interval_var, width=8
         )
         self.check_interval_entry.pack(side="left", padx=8)
 
-        ttk.Label(main, text="روش استفاده: لینک مکالمه را وارد کن و شروع را بزن. پس از پایان پاسخ، اپراتور طبق فاصله تنظیم‌شده بررسی می‌کند؛ فقط وقتی صفحه آماده دریافت پیام باشد، ادامه را می‌فرستد.",
+        ttk.Label(main, text="روش استفاده: لینک مکالمه را وارد کن و شروع را بزن. متن واردشده (پیش‌فرض «ادامه بده») ارسال می‌شود. اپراتور پاسخ را زنده می‌خواند، هنگام تولید صبر می‌کند و بلافاصله پس از آماده‌شدن صفحه همان متن را دوباره می‌فرستد. برای محدودیت حساب یا تأیید امنیتی، رفع مانع لازم است.",
                   wraplength=700).pack(anchor="w", pady=8)
 
         buttons = ttk.Frame(main)
@@ -173,10 +173,10 @@ class App:
         self.write_log(f"نشانی مکالمه: {chat_url}")
         try:
             check_interval_seconds = int(self.check_interval_var.get())
-            if not 1 <= check_interval_seconds <= 3600:
+            if not 1 <= check_interval_seconds <= 10:
                 raise ValueError
         except ValueError:
-            messagebox.showwarning("فاصله نامعتبر", "فاصله بررسی باید عددی بین ۱ تا ۳۶۰۰ ثانیه باشد.")
+            messagebox.showwarning("فاصله نامعتبر", "فاصله پایش باید عددی بین ۱ تا ۱۰ ثانیه باشد.")
             return
         self.worker = OperatorWorker(
             mission=mission,
