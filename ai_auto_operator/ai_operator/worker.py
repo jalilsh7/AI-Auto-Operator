@@ -13,7 +13,7 @@ from .models import Phase, RunStateMachine, SendStatus, SendReceipt
 STATE_FILE = Path(__file__).resolve().parents[1] / "operator_state.json"
 
 class OperatorWorker(threading.Thread):
-    def __init__(self, mission, logger, resume=True, conversation_url="https://chatgpt.com/", check_interval_seconds=60):
+    def __init__(self, mission, logger, resume=True, conversation_url="https://chatgpt.com/", check_interval_seconds=2):
         super().__init__(daemon=True)
         self.mission = mission
         self.logger = logger
@@ -340,7 +340,7 @@ class OperatorWorker(threading.Thread):
                     f"stable_polls={stable_polls}"
                 )
                 last_diagnostic = now
-            time.sleep(2)
+            self._stop_event.wait(self.check_interval_seconds)
 
         self._transition(Phase.STOPPED)
         return {"status": "stopped", "message": "توقف دستی", "text": ""}
@@ -609,7 +609,7 @@ class OperatorWorker(threading.Thread):
                                     last_answer="", last_answer_hash="",
                                 )
                                 self._save_state(phase=SendStatus.SENDING.value, send_status=SendStatus.SENDING.value)
-                                self._send(page, initial, press_enter=True)
+                                self._send(page, initial)
                                 self._save_state(
                                     turn=1, conversation_url=page.url, status="running",
                                     phase=Phase.WAITING_FOR_RESPONSE.value, send_status=SendStatus.SENT.value,
