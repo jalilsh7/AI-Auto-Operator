@@ -87,7 +87,7 @@ class App:
         ttk.Label(interval_row, text="فاصله پایش زنده صفحه (ثانیه):").pack(side="left")
         self.check_interval_var = tk.StringVar(value="2")
         self.check_interval_entry = ttk.Spinbox(
-            interval_row, from_=1, to=3600, increment=1,
+            interval_row, from_=1, to=10, increment=1,
             textvariable=self.check_interval_var, width=8
         )
         self.check_interval_entry.pack(side="left", padx=8)
