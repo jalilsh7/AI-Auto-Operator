@@ -210,7 +210,7 @@ class OperatorWorker(threading.Thread):
         self._save_state(
             turn=turn, status="running", conversation_url=old_url,
             phase=Phase.CONTEXT_ROLLOVER.value, context_transfer="starting",
-            pending_prompt="ادامه بده",
+            pending_prompt=self.mission,
         )
         if not self.chat.click_new_chat(page):
             return False, "دکمه New chat پیدا نشد."
@@ -229,16 +229,16 @@ class OperatorWorker(threading.Thread):
                 self._save_state(
                     turn=next_turn, status="running", conversation_url=page.url,
                     context_transfer="verified", phase=SendStatus.PREPARED.value,
-                    send_status=SendStatus.PREPARED.value, pending_prompt="ادامه بده",
+                    send_status=SendStatus.PREPARED.value, pending_prompt=self.mission,
                     pending_user_count=pending_user_count,
                     last_answer="", last_answer_hash="",
                 )
                 self._save_state(phase=SendStatus.SENDING.value, send_status=SendStatus.SENDING.value)
-                self._send(page, "ادامه بده")
+                self._send(page, self.mission)
                 self._save_state(
                     turn=next_turn, status="running", conversation_url=page.url,
                     context_transfer="verified", phase=Phase.WAITING_FOR_RESPONSE.value,
-                    send_status=SendStatus.SENT.value, pending_prompt="ادامه بده",
+                    send_status=SendStatus.SENT.value, pending_prompt=self.mission,
                     last_answer="", last_answer_hash="",
                 )
                 self.log("صفحه جدید آماده شد و «ادامه بده» با موفقیت ارسال شد.")
@@ -447,16 +447,16 @@ class OperatorWorker(threading.Thread):
                             self._save_state(
                                 turn=next_turn, status="running", conversation_url=page.url,
                                 phase=SendStatus.PREPARED.value, send_status=SendStatus.PREPARED.value,
-                                context_transfer="verified", pending_prompt="ادامه بده",
+                                context_transfer="verified", pending_prompt=self.mission,
                                 pending_user_count=pending_user_count,
                                 last_answer="", last_answer_hash="",
                             )
-                            self._send(page, "ادامه بده")
+                            self._send(page, self.mission)
                             turn = next_turn
                             self._save_state(
                                 turn=turn, status="running", conversation_url=page.url,
                                 phase=Phase.WAITING_FOR_RESPONSE.value, send_status=SendStatus.SENT.value,
-                                context_transfer="verified", pending_prompt="ادامه بده",
+                                context_transfer="verified", pending_prompt=self.mission,
                                 last_answer="", last_answer_hash="",
                             )
                             count, previous_text = self._last_send_baseline
@@ -600,7 +600,7 @@ class OperatorWorker(threading.Thread):
                             if observation.ready_for_input:
                                 count = observation.assistant_count
                                 previous_text = observation.assistant_text
-                                initial = "ادامه بده"
+                                initial = self.mission
                                 pending_user_count, _ = self._user_message_snapshot(page)
                                 self._save_state(
                                     turn=1, conversation_url=page.url, status="running",
@@ -658,10 +658,52 @@ class OperatorWorker(threading.Thread):
                         )
                         continue
                     if result["status"] != "completed":
-                        if result["status"] != "stopped" and self.state_machine.current != Phase.BLOCKED:
+                        if result["status"] == "stopped":
+                            break
+                        self.log(
+                            f"پاسخ/آمادگی هنوز قابل تأیید نیست: {result.get('message', result['status'])}؛ "
+                            "پایش زنده ادامه دارد و پس از آماده‌شدن صفحه دوباره تلاش می‌کنم."
+                        )
+                        if self.state_machine.current not in (Phase.BLOCKED, Phase.ERROR):
                             self._transition(Phase.BLOCKED)
-                        self.log(result["message"])
-                        break
+                        while not self._stop_event.is_set():
+                            try:
+                                observation = self.chat.observe(page)
+                                if observation.context_full:
+                                    result = {"status": "context_full", "text": "", "message": "Context window full"}
+                                    break
+                                if observation.blocker:
+                                    self.log(
+                                        f"مانع صفحه ({observation.blocker}) وجود دارد؛ "
+                                        "پس از رفع آن توسط کاربر/سرویس، پایش ادامه می‌یابد."
+                                    )
+                                    self._stop_event.wait(5)
+                                    continue
+                                if observation.ready_for_input and not observation.generating:
+                                    if self.state_machine.current == Phase.BLOCKED:
+                                        self._transition(Phase.INSPECTING)
+                                    self._transition(Phase.READY_TO_SEND)
+                                    count, previous_text = self._assistant_messages(page)
+                                    next_turn = turn + 1
+                                    pending_user_count, _ = self._user_message_snapshot(page)
+                                    self._save_state(
+                                        turn=next_turn, conversation_url=page.url, status="running",
+                                        phase=SendStatus.PREPARED.value, send_status=SendStatus.PREPARED.value,
+                                        pending_prompt=self.mission, pending_user_count=pending_user_count,
+                                    )
+                                    self._send(page, self.mission)
+                                    turn = next_turn
+                                    self._save_state(
+                                        turn=turn, conversation_url=page.url, status="running",
+                                        phase=Phase.WAITING_FOR_RESPONSE.value, send_status=SendStatus.SENT.value,
+                                        pending_prompt=self.mission,
+                                    )
+                                    result = self._wait_until_idle(page, count, previous_text)
+                                    break
+                            except Exception as retry_exc:
+                                self.log(f"خطای موقت در پایش/بازیابی: {retry_exc}؛ ۵ ثانیه دیگر تلاش می‌کنم.")
+                            self._stop_event.wait(2)
+                        continue
 
                     answer = result["text"]
                     self._save_state(turn=turn, conversation_url=page.url, status="paused",
@@ -676,26 +718,19 @@ class OperatorWorker(threading.Thread):
                     self._save_state(
                         turn=next_turn, conversation_url=page.url, status="running",
                         phase=SendStatus.PREPARED.value, send_status=SendStatus.PREPARED.value,
-                        pending_prompt="ادامه بده", pending_user_count=pending_user_count,
+                        pending_prompt=self.mission, pending_user_count=pending_user_count,
                         last_answer=answer[-12000:], last_answer_hash=self._answer_hash(answer),
                     )
-                    scheduled_ready = self._wait_for_scheduled_ready(page)
-                    if scheduled_ready is not True:
-                        if scheduled_ready == "context_full":
-                            result = {"status": "context_full", "text": "", "message": "Context window full"}
-                        elif scheduled_ready:
-                            result = {"status": scheduled_ready, "text": "", "message": f"وضعیت مسدودکننده صفحه: {scheduled_ready}"}
-                        else:
-                            result = {"status": "stopped", "text": "", "message": "توقف دستی"}
-                        break
+                    # _wait_until_idle polls the live page and only returns after
+                    # the assistant text is stable and the composer is ready.
                     count, previous_text = self._assistant_messages(page)
                     self._save_state(phase=SendStatus.SENDING.value, send_status=SendStatus.SENDING.value)
-                    self._send(page, "ادامه بده")
+                    self._send(page, self.mission)
                     turn = next_turn
                     self._save_state(
                         turn=turn, conversation_url=page.url, status="running",
                         phase=Phase.WAITING_FOR_RESPONSE.value, send_status=SendStatus.SENT.value,
-                        pending_prompt="ادامه بده", last_answer=answer[-12000:], last_answer_hash=self._answer_hash(answer),
+                        pending_prompt=self.mission, last_answer=answer[-12000:], last_answer_hash=self._answer_hash(answer),
                     )
                     result = self._wait_until_idle(page, count, previous_text)
 
