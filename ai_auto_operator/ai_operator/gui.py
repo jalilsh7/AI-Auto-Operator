@@ -7,12 +7,13 @@ import os
 from pathlib import Path
 from .worker import OperatorWorker
 
+
 class App:
     def __init__(self, root):
         self.root = root
-        self.root.title("AI Auto Operator | اپراتور خودکار هوش مصنوعی")
-        self.root.geometry("760x650")
-        self.root.minsize(650, 560)
+        self.root.title("PersiaCoder Agent | دستیار هوشمند پرشیاکدر")
+        self.root.geometry("900x780")
+        self.root.minsize(780, 650)
         self.worker = None
         self.log_queue = queue.Queue()
         self._live_lock = threading.Lock()
@@ -26,9 +27,25 @@ class App:
         self.file_logger.setLevel(logging.INFO)
         self.file_logger.propagate = False
         self._reset_file_logger()
-
+        self._configure_typography()
         self._build()
-        self.write_log("برنامه اجرا شد. فایل گزارش فعال است.")
+        self.write_log("PersiaCoder Agent اجرا شد. فایل گزارش فعال است.")
+
+    def _configure_typography(self):
+        # Explicit fonts prevent Windows theme/DPI defaults from shrinking Persian text.
+        self.font_regular = ("Segoe UI", 11)
+        self.font_medium = ("Segoe UI", 11, "bold")
+        self.font_heading = ("Segoe UI", 19, "bold")
+        self.font_editor = ("Segoe UI", 12)
+        self.font_output = ("Segoe UI", 11)
+        self.root.option_add("*Font", self.font_regular)
+        style = ttk.Style(self.root)
+        style.configure(".", font=self.font_regular)
+        style.configure("TLabel", font=self.font_regular)
+        style.configure("TButton", font=self.font_medium, padding=(10, 7))
+        style.configure("TCheckbutton", font=self.font_regular)
+        style.configure("TEntry", font=self.font_regular, padding=6)
+        style.configure("TSpinbox", font=self.font_regular, padding=5)
 
     def _reset_file_logger(self):
         for old_handler in self.file_logger.handlers[:]:
@@ -51,66 +68,99 @@ class App:
             if self.log_file.exists():
                 os.replace(self.log_file, self.previous_log_file)
         except OSError as exc:
-            # Do not prevent the operator from starting if log rotation fails.
             self.log_queue.put(f"هشدار: چرخش فایل گزارش انجام نشد: {exc}")
         handler = logging.FileHandler(self.log_file, mode="w", encoding="utf-8")
         handler.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(message)s"))
         self.file_logger.addHandler(handler)
 
     def _build(self):
-        pad = {"padx": 12, "pady": 6}
-        main = ttk.Frame(self.root, padding=12)
+        main = ttk.Frame(self.root, padding=18)
         main.pack(fill="both", expand=True)
 
-        ttk.Label(main, text="اپراتور خودکار ChatGPT", font=("Segoe UI", 18, "bold")).pack(anchor="w")
-        ttk.Label(main, text="ارسال پیوسته متن دلخواه • استفاده از حساب ChatGPT، بدون API Key",
-                  foreground="#39734d").pack(anchor="w", pady=(0, 10))
+        header = ttk.Frame(main)
+        header.pack(fill="x", pady=(0, 12))
+        ttk.Label(header, text="PersiaCoder Agent", font=self.font_heading).pack(anchor="w")
+        ttk.Label(
+            header,
+            text="اپراتور هوشمند برای کار پیوسته با ChatGPT • بدون نیاز به API Key",
+            foreground="#23845b",
+            font=self.font_regular,
+        ).pack(anchor="w", pady=(4, 0))
 
-        ttk.Label(main, text="متنی که در هر نوبت برای ChatGPT ارسال می‌شود:").pack(anchor="w")
-        self.mission = tk.Text(main, height=7, wrap="word")
-        self.mission.pack(fill="x", pady=(3, 8))
+        ttk.Label(main, text="متن مأموریت", font=self.font_medium).pack(anchor="w")
+        ttk.Label(
+            main,
+            text="متنی که در هر نوبت برای ChatGPT ارسال می‌شود:",
+            foreground="#64748b",
+        ).pack(anchor="w", pady=(2, 4))
+        self.mission = tk.Text(
+            main, height=5, wrap="word", font=self.font_editor,
+            padx=10, pady=9, undo=True, relief="solid", borderwidth=1,
+            background="#ffffff", foreground="#17212b",
+            insertbackground="#17212b",
+        )
+        self.mission.pack(fill="x", pady=(0, 12))
         self.mission.insert("1.0", "ادامه بده")
 
-        ttk.Label(main, text="لینک گفت‌وگوی ChatGPT:").pack(anchor="w", pady=(2, 0))
+        ttk.Label(main, text="لینک گفت‌وگوی ChatGPT", font=self.font_medium).pack(anchor="w")
         url_row = ttk.Frame(main)
-        url_row.pack(fill="x", pady=(3, 8))
+        url_row.pack(fill="x", pady=(4, 10))
         self.chat_url = ttk.Entry(url_row)
         self.chat_url.pack(side="left", fill="x", expand=True)
         self.chat_url.insert(0, "https://chatgpt.com/")
         ttk.Button(url_row, text="چسباندن لینک", command=self.paste_chat_url).pack(side="left", padx=(8, 0))
 
+        options = ttk.Frame(main)
+        options.pack(fill="x", pady=(0, 8))
         self.resume_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(main, text="بازیابی وضعیت اجرای قبلی همین مأموریت", variable=self.resume_var).pack(anchor="w", pady=3)
-
+        ttk.Checkbutton(
+            options, text="بازیابی وضعیت اجرای قبلی همین مأموریت",
+            variable=self.resume_var,
+        ).pack(side="right", anchor="e")
         interval_row = ttk.Frame(main)
-        interval_row.pack(fill="x", pady=(4, 2))
-        ttk.Label(interval_row, text="فاصله پایش زنده صفحه (ثانیه):").pack(side="left")
+        interval_row.pack(fill="x", pady=(2, 8))
+        ttk.Label(interval_row, text="فاصله پایش زنده صفحه (ثانیه):").pack(side="right")
         self.check_interval_var = tk.StringVar(value="2")
         self.check_interval_entry = ttk.Spinbox(
             interval_row, from_=1, to=10, increment=1,
-            textvariable=self.check_interval_var, width=8
+            textvariable=self.check_interval_var, width=7,
         )
-        self.check_interval_entry.pack(side="left", padx=8)
+        self.check_interval_entry.pack(side="right", padx=(8, 0))
 
-        ttk.Label(main, text="روش استفاده: لینک مکالمه را وارد کن و شروع را بزن. متن واردشده (پیش‌فرض «ادامه بده») ارسال می‌شود. اپراتور پاسخ را زنده می‌خواند، هنگام تولید صبر می‌کند و بلافاصله پس از آماده‌شدن صفحه همان متن را دوباره می‌فرستد. برای محدودیت حساب یا تأیید امنیتی، رفع مانع لازم است.",
-                  wraplength=700).pack(anchor="w", pady=8)
+        help_text = (
+            "روش استفاده: لینک مکالمه را وارد کن و شروع را بزن. متن مأموریت "
+            "(پیش‌فرض «ادامه بده») ارسال می‌شود. اپراتور پاسخ را زنده می‌خواند، "
+            "هنگام تولید صبر می‌کند و پس از آماده‌شدن صفحه همان متن را دوباره می‌فرستد. "
+            "در صورت محدودیت حساب یا تأیید امنیتی، باید مانع را دستی رفع کنی."
+        )
+        ttk.Label(main, text=help_text, wraplength=840, justify="right",
+                  foreground="#64748b").pack(fill="x", pady=(0, 10))
 
         buttons = ttk.Frame(main)
-        buttons.pack(fill="x", pady=6)
-        self.start_btn = ttk.Button(buttons, text="۱. شروع / اتصال به ChatGPT", command=self.start)
-        self.start_btn.pack(side="left", padx=(0, 8))
+        buttons.pack(fill="x", pady=(0, 10))
+        self.start_btn = ttk.Button(buttons, text="شروع / اتصال به ChatGPT", command=self.start)
+        self.start_btn.pack(side="right", padx=(0, 8))
         self.stop_btn = ttk.Button(buttons, text="توقف", command=self.stop, state="disabled")
-        self.stop_btn.pack(side="left")
-        ttk.Button(buttons, text="باز کردن فایل گزارش", command=self.open_log).pack(side="right")
-        ttk.Button(buttons, text="کپی گزارش", command=self.copy_log).pack(side="right", padx=8)
+        self.stop_btn.pack(side="right")
+        ttk.Button(buttons, text="باز کردن فایل گزارش", command=self.open_log).pack(side="left")
+        ttk.Button(buttons, text="کپی گزارش", command=self.copy_log).pack(side="left", padx=(8, 0))
 
-        ttk.Label(main, text="پاسخ زنده ChatGPT:").pack(anchor="w", pady=(8, 2))
-        self.live_answer = tk.Text(main, height=10, wrap="word", state="disabled",
-                                   bg="#101820", fg="#e8eef2")
+        ttk.Label(main, text="پاسخ زنده ChatGPT", font=self.font_medium).pack(anchor="w", pady=(4, 4))
+        self.live_answer = tk.Text(
+            main, height=9, wrap="word", state="disabled", font=self.font_output,
+            padx=10, pady=9, spacing1=2, spacing3=2,
+            bg="#101820", fg="#e8eef2", insertbackground="#e8eef2",
+            relief="flat",
+        )
         self.live_answer.pack(fill="both", expand=True)
 
-        ttk.Label(main, text="گزارش اجرا:").pack(anchor="w", pady=(8, 2))
-        self.log = tk.Text(main, height=7, wrap="word", state="disabled", bg="#17232d", fg="#cbd5dc")
+        ttk.Label(main, text="گزارش اجرا", font=self.font_medium).pack(anchor="w", pady=(10, 4))
+        self.log = tk.Text(
+            main, height=6, wrap="word", state="disabled", font=self.font_output,
+            padx=10, pady=8, spacing1=2,
+            bg="#17232d", fg="#d8e2e9", insertbackground="#d8e2e9",
+            relief="flat",
+        )
         self.log.pack(fill="both", expand=True)
 
         self.root.after(300, self._poll_logs)
@@ -167,10 +217,6 @@ class App:
         if not mission:
             messagebox.showwarning("دستور لازم است", "متن مأموریت را وارد کن.")
             return
-        self._begin_run_log()
-        self.write_log("=" * 50)
-        self.write_log(f"شروع اجرای جدید | Python={__import__('sys').version.split()[0]} | OS={__import__('platform').platform()}")
-        self.write_log(f"نشانی مکالمه: {chat_url}")
         try:
             check_interval_seconds = int(self.check_interval_var.get())
             if not 1 <= check_interval_seconds <= 10:
@@ -178,6 +224,10 @@ class App:
         except ValueError:
             messagebox.showwarning("فاصله نامعتبر", "فاصله پایش باید عددی بین ۱ تا ۱۰ ثانیه باشد.")
             return
+        self._begin_run_log()
+        self.write_log("=" * 50)
+        self.write_log(f"شروع اجرای جدید | Python={__import__('sys').version.split()[0]} | OS={__import__('platform').platform()}")
+        self.write_log(f"نشانی مکالمه: {chat_url}")
         self.worker = OperatorWorker(
             mission=mission,
             logger=self.write_log,
@@ -199,7 +249,7 @@ class App:
             while True:
                 msg = self.log_queue.get_nowait()
                 if msg == "__PAGE_READY__":
-                    msg = "صفحه مکالمه آماده است؛ اپراتور به‌صورت خودکار ادامه می‌دهد."
+                    msg = "صفحه مکالمه آماده است؛ PersiaCoder Agent به‌صورت خودکار ادامه می‌دهد."
                 if msg == "__LIVE_CLEAR__":
                     self.live_answer.configure(state="normal")
                     self.live_answer.delete("1.0", "end")
