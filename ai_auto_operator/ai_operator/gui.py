@@ -11,7 +11,7 @@ from .worker import OperatorWorker
 class App:
     def __init__(self, root):
         self.root = root
-        self.root.title("Gpt chat Auto bot | ربات خودکار گفت‌وگوی ChatGPT")
+        self.root.title("PersiaCoder GPT Chat Bot | ربات خودکار گفت‌وگوی ChatGPT")
         self.root.geometry("900x780")
         self.root.minsize(780, 650)
         self.worker = None
@@ -29,7 +29,7 @@ class App:
         self._reset_file_logger()
         self._configure_typography()
         self._build()
-        self.write_log("Gpt chat Auto bot اجرا شد. فایل گزارش فعال است.")
+        self.write_log("PersiaCoder GPT Chat Bot اجرا شد. فایل گزارش فعال است.")
 
     def _configure_typography(self):
         # Explicit fonts prevent Windows theme/DPI defaults from shrinking Persian text.
@@ -79,7 +79,7 @@ class App:
 
         header = ttk.Frame(main)
         header.pack(fill="x", pady=(0, 12))
-        ttk.Label(header, text="Gpt chat Auto bot", font=self.font_heading).pack(anchor="w")
+        ttk.Label(header, text="PersiaCoder GPT Chat Bot", font=self.font_heading).pack(anchor="w")
         ttk.Label(
             header,
             text="اپراتور هوشمند برای کار پیوسته با ChatGPT • بدون نیاز به API Key",
@@ -249,7 +249,7 @@ class App:
             while True:
                 msg = self.log_queue.get_nowait()
                 if msg == "__PAGE_READY__":
-                    msg = "صفحه مکالمه آماده است؛ Gpt chat Auto bot به‌صورت خودکار ادامه می‌دهد."
+                    msg = "صفحه مکالمه آماده است؛ PersiaCoder GPT Chat Bot به‌صورت خودکار ادامه می‌دهد."
                 if msg == "__LIVE_CLEAR__":
                     self.live_answer.configure(state="normal")
                     self.live_answer.delete("1.0", "end")
